@@ -11,8 +11,6 @@ ALLOWED_USER_IDS = frozenset(
     int(uid) for uid in getenv("ALLOWED_USER_IDS", "").split(",") if uid.strip()
 )
 DATABASE_URL = getenv("DATABASE_URL", "")
-# The EVM wallet whose leverage tokens on Arbitrum /leverage shows.
-META_MASK = getenv("META_MASK", "")
 MIN_TRADE_USD = float(getenv("MIN_TRADE_USD", "1.0"))
 # Currency values are shown in until /currency picks another. The bot still counts
 # in USD; only what reaches the chat is converted.

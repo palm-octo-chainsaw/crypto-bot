@@ -8,7 +8,7 @@ from utils.helpers import drop_old_logs
 from utils.command_handlers import (
     post_init, post_stop, check, set_target,
     get_targets, get_total, currency, get_spot_balance,
-    get_leverage_balance, rebalance, fetch_signal, status, info,
+    rebalance, fetch_signal, status, info,
     performance, puller, error_handler, heartbeat, hourly_snapshot,
     drop_late_command, puller_enabled, schedule_polling,
     SIGNAL_POLL_INTERVAL_SECONDS,
@@ -29,7 +29,6 @@ if __name__ == "__main__":
     app.add_handler(MessageHandler(allowed & filters.COMMAND, drop_late_command), group=-1)
     app.add_handler(CommandHandler("check", check, filters=allowed))
     app.add_handler(CommandHandler("balance", get_spot_balance, filters=allowed))
-    app.add_handler(CommandHandler("leverage", get_leverage_balance, filters=allowed))
     app.add_handler(CommandHandler("get_targets", get_targets, filters=allowed))
     app.add_handler(CommandHandler("set_target", set_target, filters=allowed))
     app.add_handler(CommandHandler("total", get_total, filters=allowed))

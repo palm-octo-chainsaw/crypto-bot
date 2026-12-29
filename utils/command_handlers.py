@@ -165,7 +165,7 @@ def _secret_values() -> list[str]:
     containing another is replaced whole."""
     values = [
         constants.HYPERLIQUID_PRIVATE_KEY,
-        constants.BOT_TOKEN, constants.DATABASE_URL, constants.META_MASK,
+        constants.BOT_TOKEN, constants.DATABASE_URL,
         constants.DISCORD_WEBHOOK_URL,
     ]
     if constants.DATABASE_URL:
@@ -288,7 +288,6 @@ async def set_bot_commands(bot: ExtBot) -> None:
     await bot.set_my_commands([
         BotCommand("check", "Check portfolio rebalance status"),
         BotCommand("balance", "Get current portfolio spot balance"),
-        BotCommand("leverage", "Get current portfolio leverage balance"),
         BotCommand("get_targets", "Show current target allocations"),
         BotCommand("set_target", "Set target % for a token (e.g. /set_target BTC 40)"),
         BotCommand("total", "Get total portfolio value"),
@@ -668,16 +667,6 @@ def _format_balance() -> str:
 async def get_spot_balance(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     try:
         await _reply(update, await _on_account(_format_balance))
-    except Exception as error:
-        logger.exception(COMMAND_FAILED_LOG, error)
-        await _reply_error(update, GENERIC_ERROR_REPLY, error)
-
-
-async def get_leverage_balance(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    try:
-        balances = await _on_account(portfolio.balance.get_leverage_balance)
-        lines = [f"{symbol}: {value}" for symbol, value in balances.items()]
-        await _reply(update, "📈 *Leverage Portfolio Balance*:\n\n" + "\n".join(lines))
     except Exception as error:
         logger.exception(COMMAND_FAILED_LOG, error)
         await _reply_error(update, GENERIC_ERROR_REPLY, error)
