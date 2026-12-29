@@ -75,6 +75,35 @@ async def test_puller_start_when_already_running(fake_context):
 
 
 @pytest.mark.asyncio
+async def test_puller_state_outlives_a_restart(monkeypatch, fake_context):
+    """The bot restarts every night, and used to poll and trade again from then on."""
+    settings = {}
+    monkeypatch.setattr(ch, "get_setting", settings.get)
+    monkeypatch.setattr(ch, "set_setting", settings.__setitem__)
+    assert ch.puller_enabled()
+
+    for action, enabled in (("stop", False), ("stop", False), ("start", True), ("start", True)):
+        fake_context.args = [action]
+        await ch.puller(_make_update(), fake_context)
+        assert ch.puller_enabled() is enabled
+
+
+@pytest.mark.asyncio
+async def test_puller_says_when_its_state_was_not_saved(monkeypatch, fake_context):
+    def down(key, value):
+        raise RuntimeError("database down")
+    monkeypatch.setattr(ch, "set_setting", down)
+    job = _seed_running_job(fake_context)
+    fake_context.args = ["stop"]
+    update = _make_update()
+
+    await ch.puller(update, fake_context)
+
+    assert job.removed
+    assert "the next restart undoes it" in update.message.reply_text.call_args[0][0]
+
+
+@pytest.mark.asyncio
 async def test_puller_no_arg_shows_usage(fake_context):
     fake_context.args = []
     update = _make_update()

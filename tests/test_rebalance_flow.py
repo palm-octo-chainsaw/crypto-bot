@@ -250,6 +250,21 @@ def test_listener_reports_drift_and_records_a_snapshot(monkeypatch):
     assert snapshots[0]["display_rate"] == DisplayRate("USD", 1.0)
 
 
+def test_a_check_does_not_repeat_the_lines_of_one_that_failed(monkeypatch):
+    from summary import Summary
+
+    p = _portfolio({"BTC": 0.02, "USDC": 1000.0})
+    p.summary, p.targets, p.balance = Summary(), {"BTC": 50.0, "USDC": 50.0}, MagicMock(degraded=False)
+    p.update_portfolio = lambda: None
+    p.fetch_live_data = lambda: ({"BTC": 50_000.0, "USDC": 1.0}, {"BTC": 1000.0, "USDC": 1000.0}, 2000.0)
+    monkeypatch.setattr(pf, "get_latest_signal_id", lambda: 3)
+    monkeypatch.setattr(pf, "record_snapshot", MagicMock(side_effect=[RuntimeError("database down"), None]))
+    with pytest.raises(RuntimeError):
+        p.listener()
+
+    assert p.listener().count("$BTC") == 1
+
+
 def test_listener_flags_a_partial_snapshot_when_balances_are_degraded(monkeypatch):
     from summary import Summary
 

@@ -1,16 +1,18 @@
 import asyncio
 
-from telegram.ext import ApplicationBuilder, CommandHandler
+from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, filters
 
 from constants import BOT_TOKEN, CHAT_ID, ALLOWED_USER_IDS
 from utils.access import build_command_filter
 from utils.command_handlers import (
     post_init, post_stop, check, set_target,
     get_targets, get_total, currency, get_spot_balance,
-    get_leverage_balance, rebalance, fetch_signal, poll_signal, status, info,
-    performance, puller, error_handler, heartbeat,
-    SIGNAL_POLL_INTERVAL_SECONDS, SIGNAL_POLL_JOB_NAME,
+    get_leverage_balance, rebalance, fetch_signal, status, info,
+    performance, puller, error_handler, heartbeat, hourly_snapshot,
+    drop_late_command, puller_enabled, schedule_polling,
+    SIGNAL_POLL_INTERVAL_SECONDS,
     HEARTBEAT_INTERVAL_SECONDS, HEARTBEAT_JOB_NAME,
+    SNAPSHOT_INTERVAL_SECONDS, SNAPSHOT_JOB_NAME,
 )
 
 
@@ -21,6 +23,8 @@ if __name__ == "__main__":
     app = ApplicationBuilder().token(BOT_TOKEN).post_init(post_init).post_stop(post_stop).build()
     allowed = build_command_filter(CHAT_ID, ALLOWED_USER_IDS)
 
+    # In a group of its own, which runs before the commands do.
+    app.add_handler(MessageHandler(allowed & filters.COMMAND, drop_late_command), group=-1)
     app.add_handler(CommandHandler("check", check, filters=allowed))
     app.add_handler(CommandHandler("balance", get_spot_balance, filters=allowed))
     app.add_handler(CommandHandler("leverage", get_leverage_balance, filters=allowed))
@@ -37,8 +41,10 @@ if __name__ == "__main__":
 
     app.add_error_handler(error_handler)
 
+    if puller_enabled():
+        schedule_polling(app.job_queue, first=SIGNAL_POLL_INTERVAL_SECONDS)
     app.job_queue.run_repeating(
-        poll_signal, interval=SIGNAL_POLL_INTERVAL_SECONDS, first=SIGNAL_POLL_INTERVAL_SECONDS, name=SIGNAL_POLL_JOB_NAME
+        hourly_snapshot, interval=SNAPSHOT_INTERVAL_SECONDS, first=60, name=SNAPSHOT_JOB_NAME
     )
 
     # Runs on the same event loop the handlers use, so the file only stays fresh

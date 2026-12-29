@@ -17,8 +17,7 @@ def fixed_started(monkeypatch):
 @pytest.fixture
 def stub_portfolio(monkeypatch):
     fake = MagicMock()
-    fake.update_portfolio = MagicMock()
-    fake.fetch_live_data.return_value = ({}, {}, 1234.56)
+    fake.read_total.return_value = 1234.56
     fake.holdings = {"BTC": 0.5, "ETH": 1.0, "USDC": 100.0}
     monkeypatch.setattr(ch, "portfolio", fake)
     return fake
@@ -79,7 +78,7 @@ def test_signal_section_renders_allocations(monkeypatch):
 
 def test_portfolio_section_handles_exchange_failure(monkeypatch):
     fake = MagicMock()
-    fake.update_portfolio.side_effect = RuntimeError("hyperliquid down")
+    fake.read_total.side_effect = RuntimeError("hyperliquid down")
     monkeypatch.setattr(ch, "portfolio", fake)
     out = "\n".join(ch._format_portfolio_section())
     assert "unavailable" in out

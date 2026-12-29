@@ -15,11 +15,14 @@ class Summary:
     def add_rebalance(self, msg: str) -> None:
         self.rebalances.append(msg)
 
+    def clear(self) -> None:
+        self.lines.clear()
+        self.rebalances.clear()
+
     def flush_summary(self) -> str:
         sections = [HEADER, *self.lines]
         sections.append("")
         sections.extend(self.rebalances if self.rebalances else [BALANCED])
 
-        self.lines.clear()
-        self.rebalances.clear()
+        self.clear()
         return format_message("\n".join(sections))

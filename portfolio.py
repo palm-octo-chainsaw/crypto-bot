@@ -33,6 +33,10 @@ IMPLAUSIBLE_TOTAL_REPLY = (
     f"{SNAPSHOT_GATE_MAX_AGE_HOURS:g} hours after that snapshot.")
 
 
+class AccountUnreadable(RuntimeError):
+    """Hyperliquid did not say what the account holds: its value is unknown, not zero."""
+
+
 def _trade_status(trade: dict) -> str:
     if trade.get("dust"):
         return "dust"
@@ -141,6 +145,22 @@ class Portfolio:
         # still held until the rebalance sells it.
         self.holdings = self.balance.holdings(self.targets)
         logger.debug("Portfolio updated: %s", self.holdings)
+
+    def read_holdings(self) -> dict[str, float]:
+        """The account's coins, or AccountUnreadable rather than zeros that look like a loss."""
+        self.update_portfolio()
+        if self.balance.degraded:
+            raise AccountUnreadable("Hyperliquid could not be read. Try again in a minute.")
+        return self.holdings
+
+    def read_total(self) -> float:
+        """The account's USD value, or AccountUnreadable when it can't be known."""
+        self.read_holdings()
+        _, _, total_value = self.fetch_live_data()
+        if self._implausible(total_value):
+            raise AccountUnreadable("Hyperliquid shows the account empty or far below its last snapshot, "
+                                    "which looks like a failed read. Try again in a minute.")
+        return total_value
 
     def fetch_live_data(self) -> tuple[dict, dict, float]:
         """(prices, USD values, total) of the coins held or wanted.
@@ -284,7 +304,26 @@ class Portfolio:
             )
         return rebalance
 
+    def _record_snapshot(self, prices: dict, values: dict, total_value: float, partial: bool = False) -> None:
+        record_snapshot(
+            signal_id=get_latest_signal_id(),
+            total_value_usd=total_value,
+            balances=self.holdings,
+            prices=prices,
+            values_usd=values,
+            targets=self.targets,
+            partial=partial,
+            display_rate=rate_now(),
+        )
+
+    def snapshot(self) -> None:
+        """Record what the account is worth, or raise AccountUnreadable."""
+        self.read_holdings()
+        self._record_snapshot(*self.fetch_live_data())
+
     def listener(self) -> str:
+        # A check that failed halfway left its lines behind.
+        self.summary.clear()
         self.send_rebalance = False
         self.update_portfolio()
         prices, values, total_value = self.fetch_live_data()
@@ -305,16 +344,7 @@ class Portfolio:
 
         # Recorded either way: a partial row keeps the audit trail without ever
         # being read back as a baseline (see data.database._clean_snapshot).
-        record_snapshot(
-            signal_id=get_latest_signal_id(),
-            total_value_usd=total_value,
-            balances=self.holdings,
-            prices=prices,
-            values_usd=values,
-            targets=self.targets,
-            partial=degraded,
-            display_rate=rate_now(),
-        )
+        self._record_snapshot(prices, values, total_value, partial=degraded)
         return self.summary.flush_summary()
 
     def _plan_trades(self, rebalance: dict, prices: dict) -> tuple[dict, dict, list]:
@@ -339,13 +369,30 @@ class Portfolio:
                 buys[symbol] = amount
         return sells, buys, skipped
 
+    def _save_rebalance(self, results: list, prices: dict, settled: bool) -> str | None:
+        """Store a live rebalance's trades and, when `settled`, that the signal is traded.
+
+        A failure is returned as a notice, never raised: the orders are placed, and the reply
+        that lists them would be lost. A signal left unmarked is only tried again, from what
+        the account holds by then.
+        """
+        try:
+            if settled:
+                mark_signal_traded()
+            self._persist_trades(results, prices)
+        except Exception as err:
+            logger.exception("Could not save the rebalance: %s", err)
+            return "⚠️ The database could not be written, so trades are missing from the history."
+        return None
+
     def _persist_trades(self, results: list, prices: dict) -> None:
+        trades = [(trade, status) for trade in results
+                  if (status := _trade_status(trade)) in ("filled", "error")]
+        if not trades:
+            return
         signal_id = get_latest_signal_id()
         display_rate = rate_now()
-        for trade in results:
-            status = _trade_status(trade)
-            if status not in ("filled", "error"):
-                continue
+        for trade, status in trades:
             if status == "filled":
                 price, usd_value = _trade_valuation(trade, prices)
             else:
@@ -419,11 +466,12 @@ class Portfolio:
         sells, buys, skipped = self._plan_trades(rebalance, prices)
         untracked = self._untracked_notice()
         traded, notice = self._execute_hyperliquid(sells, buys, prices, total_value, dry_run)
-        if not dry_run and not notice and _went_through(traded):
-            mark_signal_traded()
         shorts_acted = any(_trade_status(t) != "dust" for t in traded)
         results = skipped + traded
-        notices = [n for n in (untracked, notice) if n]
+        unsaved = None
+        if not dry_run:
+            unsaved = self._save_rebalance(results, prices, settled=not notice and _went_through(traded))
+        notices = [n for n in (untracked, notice, unsaved) if n]
 
         if not sells and not buys and not shorts_acted and not notice:
             if results:
@@ -431,9 +479,6 @@ class Portfolio:
             else:
                 lines = ["✅ Portfolio is balanced — no trades needed."]
             return "\n".join(lines + notices)
-
-        if not dry_run:
-            self._persist_trades(results, prices)
 
         mode = "DRY RUN" if dry_run else "LIVE"
         lines = [f"🔄 *Rebalance {mode}*\n"]

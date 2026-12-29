@@ -7,6 +7,9 @@ import pytest
 from utils import command_handlers as ch
 
 
+FIRST = datetime(2026, 4, 10, 20, 0, tzinfo=timezone.utc)
+
+
 def _make_update():
     update = MagicMock()
     update.message.reply_text = AsyncMock()
@@ -20,8 +23,9 @@ def _replies(update):
 @pytest.fixture
 def stub_portfolio(monkeypatch):
     fake = MagicMock()
-    fake.fetch_live_data.return_value = ({}, {}, 1234.56)
+    fake.read_total.return_value = 1234.56
     fake.holdings = {"BTC": 0.5, "USDC": 100.0}
+    fake.read_holdings.side_effect = lambda: fake.holdings
     fake.targets = {"BTC": 60.0, "USDC": 40.0}
     fake.perp_lines.return_value = []
     monkeypatch.setattr(ch, "portfolio", fake)
@@ -104,23 +108,32 @@ def test_trades_section_degrades_when_query_fails(monkeypatch):
 
 
 def test_performance_line_reports_gain(monkeypatch):
-    monkeypatch.setattr(ch, "get_snapshot_at_or_before", lambda when: {"total_value_usd": 1000.0})
+    monkeypatch.setattr(ch, "get_snapshot_at_or_before", lambda when: {"timestamp": when, "total_value_usd": 1000.0})
     line = ch._format_performance_line("24h", timedelta(hours=24), 1250.0,
                                        datetime.now(timezone.utc))
     assert line == "24h: +25.00% 📈"
 
 
 def test_performance_line_reports_loss(monkeypatch):
-    monkeypatch.setattr(ch, "get_snapshot_at_or_before", lambda when: {"total_value_usd": 1000.0})
+    monkeypatch.setattr(ch, "get_snapshot_at_or_before", lambda when: {"timestamp": when, "total_value_usd": 1000.0})
     line = ch._format_performance_line("7d", timedelta(days=7), 800.0,
                                        datetime.now(timezone.utc))
     assert line == "7d: -20.00% 📉"
 
 
 def test_performance_line_all_window_uses_earliest_snapshot(monkeypatch):
-    monkeypatch.setattr(ch, "get_earliest_snapshot", lambda: {"total_value_usd": 500.0})
+    monkeypatch.setattr(ch, "get_earliest_snapshot", lambda: {"timestamp": FIRST, "total_value_usd": 500.0})
     line = ch._format_performance_line("all", None, 750.0, datetime.now(timezone.utc))
-    assert line == "all: +50.00% 📈"
+    assert line == "all: +50.00% 📈 (since 2026-04-10)"
+
+
+@pytest.mark.parametrize("hours, said", [(25, ""), (33, " (over 1d 9h 0m)")])
+def test_performance_line_says_when_it_covers_more_than_its_window(monkeypatch, hours, said):
+    """After an outage the last snapshot before the window can be much older than its start."""
+    now = datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(ch, "get_snapshot_at_or_before",
+                        lambda when: {"timestamp": now - timedelta(hours=hours), "total_value_usd": 1000.0})
+    assert ch._format_performance_line("24h", timedelta(hours=24), 1100.0, now) == f"24h: +10.00% 📈{said}"
 
 
 def test_performance_line_without_history(monkeypatch):
@@ -131,14 +144,14 @@ def test_performance_line_without_history(monkeypatch):
 
 def test_performance_line_rejects_nan_baseline(monkeypatch):
     """A NaN baseline slips through every comparison and would render as -nan%."""
-    monkeypatch.setattr(ch, "get_snapshot_at_or_before", lambda when: {"total_value_usd": float("nan")})
+    monkeypatch.setattr(ch, "get_snapshot_at_or_before", lambda when: {"timestamp": when, "total_value_usd": float("nan")})
     assert "insufficient history" in ch._format_performance_line(
         "24h", timedelta(hours=24), 1000.0, datetime.now(timezone.utc))
 
 
 def test_format_performance_all_windows(monkeypatch, stub_portfolio):
-    monkeypatch.setattr(ch, "get_snapshot_at_or_before", lambda when: {"total_value_usd": 1000.0})
-    monkeypatch.setattr(ch, "get_earliest_snapshot", lambda: {"total_value_usd": 1000.0})
+    monkeypatch.setattr(ch, "get_snapshot_at_or_before", lambda when: {"timestamp": when, "total_value_usd": 1000.0})
+    monkeypatch.setattr(ch, "get_earliest_snapshot", lambda: {"timestamp": FIRST, "total_value_usd": 1000.0})
 
     out = ch._format_performance(None)
 
@@ -149,7 +162,7 @@ def test_format_performance_all_windows(monkeypatch, stub_portfolio):
 
 
 def test_format_performance_single_window(monkeypatch, stub_portfolio):
-    monkeypatch.setattr(ch, "get_snapshot_at_or_before", lambda when: {"total_value_usd": 1000.0})
+    monkeypatch.setattr(ch, "get_snapshot_at_or_before", lambda when: {"timestamp": when, "total_value_usd": 1000.0})
 
     out = ch._format_performance("24h")
 
@@ -163,7 +176,7 @@ def test_format_performance_rejects_unknown_window(stub_portfolio):
 
 @pytest.mark.asyncio
 async def test_performance_command_replies(monkeypatch, fake_context, stub_portfolio):
-    monkeypatch.setattr(ch, "get_snapshot_at_or_before", lambda when: {"total_value_usd": 1000.0})
+    monkeypatch.setattr(ch, "get_snapshot_at_or_before", lambda when: {"timestamp": when, "total_value_usd": 1000.0})
     fake_context.args = ["24h"]
     update = _make_update()
 
@@ -174,7 +187,7 @@ async def test_performance_command_replies(monkeypatch, fake_context, stub_portf
 
 @pytest.mark.asyncio
 async def test_performance_command_reports_generic_error(monkeypatch, fake_context, stub_portfolio):
-    stub_portfolio.update_portfolio.side_effect = RuntimeError("hyperliquid down")
+    stub_portfolio.read_total.side_effect = RuntimeError("hyperliquid down")
     fake_context.args = []
     update = _make_update()
 
@@ -264,7 +277,7 @@ async def test_get_total_reports_value(fake_context, stub_portfolio):
 
 @pytest.mark.asyncio
 async def test_get_total_reports_generic_error(fake_context, stub_portfolio):
-    stub_portfolio.fetch_live_data.side_effect = RuntimeError("prices down")
+    stub_portfolio.read_total.side_effect = RuntimeError("prices down")
     update = _make_update()
 
     await ch.get_total(update, fake_context)
@@ -311,7 +324,7 @@ async def test_get_spot_balance_lists_perps_below_the_holdings(fake_context, stu
 
 @pytest.mark.asyncio
 async def test_get_spot_balance_reports_generic_error(fake_context, stub_portfolio):
-    stub_portfolio.update_portfolio.side_effect = RuntimeError("hyperliquid down")
+    stub_portfolio.read_holdings.side_effect = RuntimeError("hyperliquid down")
     update = _make_update()
 
     await ch.get_spot_balance(update, fake_context)

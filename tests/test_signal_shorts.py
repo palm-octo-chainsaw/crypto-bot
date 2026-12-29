@@ -273,4 +273,4 @@ async def test_poll_signal_applies_nothing_from_an_ambiguous_signal(
 
     assert written == {}
     stub_portfolio.execute_rebalance.assert_not_called()
-    assert ch._last_poll_status == "scrape failed: AmbiguousSignalError"
+    assert ch._last_poll_status == "check failed: AmbiguousSignalError"

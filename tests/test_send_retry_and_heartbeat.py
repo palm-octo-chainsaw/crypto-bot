@@ -1,9 +1,13 @@
 """Tests for Telegram send retries, the liveness heartbeat, and the error handler."""
+import threading
 import time
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from telegram.error import BadRequest, NetworkError, TimedOut
+from telegram.ext import ApplicationHandlerStop
 
+from portfolio import AccountUnreadable
 from utils import command_handlers as ch
 
 
@@ -71,6 +75,99 @@ async def test_heartbeat_survives_unwritable_path(tmp_path, monkeypatch, fake_co
     monkeypatch.setattr(ch, "HEARTBEAT_FILE", str(tmp_path / "missing-dir" / "heartbeat"))
 
     await ch.heartbeat(fake_context)  # must not raise into the job queue
+
+
+class FlakyBot:
+    """Raises `failure` while it is set."""
+    def __init__(self, failure=None):
+        self.failure = failure
+        self.sent = []
+
+    async def send_message(self, chat_id, text, parse_mode=None):
+        if self.failure:
+            raise self.failure
+        self.sent.append(text)
+
+
+@pytest.mark.asyncio
+async def test_messages_wait_for_telegram_and_go_out_in_order():
+    bot = FlakyBot(NetworkError("name resolution failed"))
+    await ch._notify(bot, "first")
+    await ch._deliver_outbox(bot)
+    bot.failure = None
+    await ch._notify(bot, "second")
+    assert bot.sent == [], "the second must not overtake the first"
+
+    await ch._deliver_outbox(bot)
+    await ch._notify(bot, "third")
+
+    assert [text.splitlines()[-1] for text in bot.sent] == ["first", "second", "third"]
+    assert ["Sent late" in text for text in bot.sent] == [True, True, False]
+
+
+@pytest.mark.asyncio
+async def test_a_late_message_telegram_refuses_does_not_hold_up_the_rest():
+    bot = FlakyBot(NetworkError("name resolution failed"))
+    await ch._notify(bot, "*unclosed")
+    await ch._notify(bot, "fine")
+    bot.failure = BadRequest("can't parse entities")
+    send = bot.send_message
+
+    async def refuse_once(**kwargs):
+        try:
+            await send(**kwargs)
+        finally:
+            bot.failure = None
+    bot.send_message = refuse_once
+
+    await ch._deliver_outbox(bot)
+
+    assert ch._outbox == []
+    assert [text.splitlines()[-1] for text in bot.sent] == ["fine"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [None, NetworkError("name resolution failed")])
+async def test_a_command_sent_while_the_bot_was_down_is_not_run(fake_context, fake_update, failure):
+    fake_update.message.failure = failure
+    fake_update.message.text = "/rebalance live"
+    fake_update.message.date = datetime.now(timezone.utc) - timedelta(minutes=9)
+
+    with pytest.raises(ApplicationHandlerStop):
+        await ch.drop_late_command(fake_update, fake_context)
+
+    if not failure:
+        [reply] = fake_update.message.replies
+        assert "/rebalance live was not run: it was sent 9m ago" in reply
+
+
+@pytest.mark.asyncio
+async def test_a_fresh_command_is_run(fake_context, fake_update):
+    fake_update.message.date = datetime.now(timezone.utc) - timedelta(seconds=40)
+
+    await ch.drop_late_command(fake_update, fake_context)  # raises when it stops the command
+
+    assert fake_update.message.replies == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [None, AccountUnreadable("Hyperliquid could not be read")])
+async def test_the_hourly_snapshot_leaves_the_shared_portfolio_and_the_event_loop_alone(
+        monkeypatch, fake_context, failure):
+    threads = []
+
+    class OwnPortfolio:
+        def snapshot(self):
+            threads.append(threading.current_thread())
+            if failure:
+                raise failure
+    monkeypatch.setattr(ch, "Portfolio", OwnPortfolio)
+    monkeypatch.setattr(ch, "portfolio", None)
+
+    await ch.hourly_snapshot(fake_context)  # must not raise into the job queue
+
+    assert len(threads) == 1
+    assert threads[0] is not threading.current_thread()
 
 
 @pytest.mark.asyncio

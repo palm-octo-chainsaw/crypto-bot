@@ -115,11 +115,14 @@ def reset_command_handler_state(monkeypatch):
     monkeypatch.setattr(ch, "CHAT_ID", "123")
     monkeypatch.setattr(ch, "_discord_status", "not yet posted")
     monkeypatch.setattr(ch, "_untraded_alerted", False)
+    monkeypatch.setattr(ch, "_outbox", [])
     # The pending mark lives in the database, which only the tests that ask for one have.
     monkeypatch.setattr(ch, "signal_is_pending", lambda: False)
     monkeypatch.setattr(ch, "mark_signal_traded", lambda: None)
     monkeypatch.setattr(portfolio, "mark_signal_traded", lambda: None)
-    # So does the last snapshot, which a rebalance compares the account with.
+    # So do the puller's state and the last snapshot, which a rebalance compares the account with.
+    monkeypatch.setattr(ch, "get_setting", lambda key: None)
+    monkeypatch.setattr(ch, "set_setting", lambda key, value: None)
     monkeypatch.setattr(portfolio, "has_collapsed", lambda total_value_usd: False)
     # .env may hold a real webhook; no test should ever post to it.
     monkeypatch.setattr(constants, "DISCORD_WEBHOOK_URL", "")
