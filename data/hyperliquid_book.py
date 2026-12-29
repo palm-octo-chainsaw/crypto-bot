@@ -12,6 +12,7 @@ from dataclasses import dataclass, replace
 from constants import MIN_TRADE_USD, SHORT_LEVERAGE
 from data import hyperliquid_account
 from data.hyperliquid_account import OIL_PERPS
+from data.prices import all_mids
 from data.trading import HYPERLIQUID_SLIPPAGE, apply_precision, effective_min_usd, place_hyperliquid_order
 
 logger = logging.getLogger(__name__)
@@ -82,8 +83,16 @@ def open_perps(exchange) -> list[dict]:
     return exchange.fetch_positions() + (exchange.fetch_positions(oil) if oil else [])
 
 
+def refresh_prices(exchange) -> None:
+    """Put the current mid prices into markets that were loaded a while ago."""
+    mids = all_mids()
+    for market in exchange.markets.values():
+        # The mark price goes, being as old as the market: better no price than that one.
+        market["info"].update(midPx=mids.get(market["info"]["name"]), markPx=None)
+
+
 def mid_price(exchange, symbol: str) -> float | None:
-    """Mid price, from the market data load_markets() just fetched."""
+    """Mid price, as of the last load_markets() or refresh_prices()."""
     info = exchange.markets[symbol].get("info") or {}
     for key in ("midPx", "markPx"):
         try:

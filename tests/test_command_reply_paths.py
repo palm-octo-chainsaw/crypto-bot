@@ -111,7 +111,7 @@ async def test_fetch_signal_reports_an_empty_scrape(monkeypatch, fake_update, fa
 
     await ch.fetch_signal(fake_update, fake_context)
 
-    assert fake_update.message.replies[-1] == "⚠️ No allocations found in signal."
+    assert fake_update.message.replies[-1] == "ℹ️ Nothing new: no allocations parsed."
 
 
 @pytest.mark.asyncio

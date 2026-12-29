@@ -1,5 +1,4 @@
 """Tests for Telegram send retries, the liveness heartbeat, and the error handler."""
-import threading
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -151,23 +150,25 @@ async def test_a_fresh_command_is_run(fake_context, fake_update):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", [None, AccountUnreadable("Hyperliquid could not be read")])
-async def test_the_hourly_snapshot_leaves_the_shared_portfolio_and_the_event_loop_alone(
-        monkeypatch, fake_context, failure):
-    threads = []
-
-    class OwnPortfolio:
-        def snapshot(self):
-            threads.append(threading.current_thread())
-            if failure:
-                raise failure
-    monkeypatch.setattr(ch, "Portfolio", OwnPortfolio)
-    monkeypatch.setattr(ch, "portfolio", None)
+async def test_an_hour_without_a_snapshot_is_skipped(monkeypatch, fake_context):
+    def unreadable():
+        raise AccountUnreadable("Hyperliquid could not be read")
+    monkeypatch.setattr(ch.portfolio, "snapshot", unreadable)
 
     await ch.hourly_snapshot(fake_context)  # must not raise into the job queue
 
-    assert len(threads) == 1
-    assert threads[0] is not threading.current_thread()
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("busy_for, stamped", [(None, True), (60, True), (ch.ACCOUNT_STUCK_SECONDS + 1, False)])
+async def test_a_hanging_account_thread_ends_the_heartbeat(monkeypatch, fake_context, busy_for, stamped):
+    """The loop runs on without it, but nothing would be traded until the pod restarts."""
+    stamps = []
+    monkeypatch.setattr(ch, "_write_heartbeat", lambda: stamps.append(1))
+    monkeypatch.setattr(ch, "_account_busy_since", busy_for and time.monotonic() - busy_for)
+
+    await ch.heartbeat(fake_context)
+
+    assert bool(stamps) is stamped
 
 
 @pytest.mark.asyncio

@@ -123,11 +123,16 @@ async def test_a_signal_is_traded_and_reported_late_while_telegram_is_down(book,
 @pytest.mark.asyncio
 async def test_a_signal_first_seen_by_fetch_signal_is_traded_by_the_next_check(book, stored, fake_context, fake_update):
     await ch.fetch_signal(fake_update, fake_context)
+    await ch.fetch_signal(fake_update, fake_context)
     book.execute_rebalance.assert_not_called()
+    assert "Nothing new" in fake_update.message.replies[-1]
+    assert "Not traded" in fake_update.message.replies[-1]
 
     await ch.poll_signal(fake_context)
+    await ch.fetch_signal(fake_update, fake_context)
 
     book.execute_rebalance.assert_called_once_with(dry_run=False)
+    assert "Not traded" not in fake_update.message.replies[-1]
 
 
 @pytest.mark.asyncio

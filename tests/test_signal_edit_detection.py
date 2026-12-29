@@ -214,8 +214,7 @@ async def test_fetch_signal_reports_unchanged_without_timestamp(monkeypatch, fak
     await ch.fetch_signal(update, fake_context)
 
     sent = update.message.reply_text.call_args[0][0]
-    assert "unchanged" in sent
-    assert "same allocations" in sent
+    assert "Nothing new: unchanged" in sent
 
 
 @pytest.mark.asyncio

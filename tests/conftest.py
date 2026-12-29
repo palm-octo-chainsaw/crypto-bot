@@ -37,9 +37,10 @@ class FakeBot:
 
 
 class FakeJob:
-    def __init__(self, name, callback):
+    def __init__(self, name, callback, job_kwargs):
         self.name = name
         self.callback = callback
+        self.job_kwargs = job_kwargs
         self.removed = False
 
     def schedule_removal(self):
@@ -53,8 +54,8 @@ class FakeJobQueue:
     def get_jobs_by_name(self, name):
         return tuple(j for j in self.jobs if j.name == name and not j.removed)
 
-    def run_repeating(self, callback, interval, first=0, name=None):
-        job = FakeJob(name, callback)
+    def run_repeating(self, callback, interval, first=0, name=None, job_kwargs=None):
+        job = FakeJob(name, callback, job_kwargs)
         self.jobs.append(job)
         return job
 
@@ -116,6 +117,7 @@ def reset_command_handler_state(monkeypatch):
     monkeypatch.setattr(ch, "_discord_status", "not yet posted")
     monkeypatch.setattr(ch, "_untraded_alerted", False)
     monkeypatch.setattr(ch, "_outbox", [])
+    monkeypatch.setattr(ch, "_account_busy_since", None)
     # The pending mark lives in the database, which only the tests that ask for one have.
     monkeypatch.setattr(ch, "signal_is_pending", lambda: False)
     monkeypatch.setattr(ch, "mark_signal_traded", lambda: None)

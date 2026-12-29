@@ -132,6 +132,9 @@ Postgres cutover; the procedure it belonged to is in this repo's git history.
 A command that waited more than 5 minutes, because the bot was down or busy, is not run any more: the
 bot says so instead. Editing a message does not run its command again.
 
+The bot keeps answering while it trades a signal. A command that needs the account waits until the
+rebalance is done, and so does what is sent after it.
+
 `/performance` measures from hourly snapshots. When the last one before a window is much older than its
 start, the line says how much time it really covers.
 

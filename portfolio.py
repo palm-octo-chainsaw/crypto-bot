@@ -1,3 +1,5 @@
+import time
+
 from utils.helpers import load_json, setup_logging, split_shorts
 from data.prices import fetch_prices
 from data.fx import money, rate_now
@@ -7,7 +9,9 @@ from data.database import (
     mark_signal_traded,
 )
 from data.hyperliquid_account import UNIFIED, UnsupportedAccountMode, perp_coin
-from data.hyperliquid_book import OIL_NAMES, account_state, execute_legs, mid_price, open_perps, perp_symbol
+from data.hyperliquid_book import (
+    OIL_NAMES, account_state, execute_legs, mid_price, open_perps, perp_symbol, refresh_prices,
+)
 from data.longs import plan_longs
 from data.shorts import held_shorts, plan_shorts
 from summary import Summary
@@ -27,6 +31,9 @@ REBALANCE_THRESHOLD_PCT = 3.0
 SUMMARY_MIN_PCT = 0.05
 # USDC missing by less than a cent is rounding, not a shortfall to report.
 MIN_SHORTFALL_USD = 0.01
+# How long to use a loaded market list. Loading it takes seven seconds, and apart from the
+# prices, which are read again every time, it hardly ever changes.
+MARKETS_TTL_SECONDS = 3600
 IMPLAUSIBLE_TOTAL_REPLY = (
     f"⚠️ Hyperliquid shows the account empty, or below {SNAPSHOT_GATE_MIN_RATIO:.0%} of its last snapshot — "
     "refusing to trade on what looks like a failed read. After a withdrawal that large, trading resumes "
@@ -107,12 +114,27 @@ def _unattempted_legs(legs, reason: str) -> list:
 
 
 class Portfolio:
+    _exchange = None
+    _markets_loaded_at = 0.0
+
     def __init__(self):
         self.summary: Summary = Summary()
         self.balance: Balance = Balance()
         self.targets: dict = load_json("config/targets.json")
         self.holdings: dict = self.balance.holdings(self.targets)
         self.send_rebalance: bool = False
+
+    def _hyperliquid(self):
+        """The connection to Hyperliquid, with its prices as of now."""
+        now = time.monotonic()
+        if self._exchange is None or now - self._markets_loaded_at > MARKETS_TTL_SECONDS:
+            self._exchange = create_hyperliquid(HYPERLIQUID_ACCOUNT_ADDRESS, HYPERLIQUID_PRIVATE_KEY)
+            self._markets_loaded_at = now
+        else:
+            # It may have idled for most of an hour, and a request on a dead connection fails.
+            self._exchange.session.close()
+            refresh_prices(self._exchange)
+        return self._exchange
 
     def get_targets(self) -> dict:
         return self.targets
@@ -215,7 +237,7 @@ class Portfolio:
             self.summary.add_summary("\n⚠️ Hyperliquid credentials not set — shorts not shown.")
             return
         try:
-            exchange = create_hyperliquid(HYPERLIQUID_ACCOUNT_ADDRESS, HYPERLIQUID_PRIVATE_KEY)
+            exchange = self._hyperliquid()
             symbols = {coin: perp_symbol(exchange, coin) for coin in shorts}
             held_usd = self._held_shorts_usd(exchange, symbols)
         except Exception as err:
@@ -255,7 +277,7 @@ class Portfolio:
         if not HYPERLIQUID_ACCOUNT_ADDRESS or not HYPERLIQUID_PRIVATE_KEY:
             return ["⚠️ Hyperliquid credentials not set — perps not shown."]
         try:
-            exchange = create_hyperliquid(HYPERLIQUID_ACCOUNT_ADDRESS, HYPERLIQUID_PRIVATE_KEY)
+            exchange = self._hyperliquid()
             positions = [(OIL_NAMES.get(p["symbol"]) or p["symbol"].split("/")[0],
                           float(p.get("contracts") or 0), p.get("side"))
                          for p in open_perps(exchange)]
@@ -499,7 +521,7 @@ class Portfolio:
             return [], notice
 
         try:
-            exchange = create_hyperliquid(HYPERLIQUID_ACCOUNT_ADDRESS, HYPERLIQUID_PRIVATE_KEY)
+            exchange = self._hyperliquid()
             exits, entries, results = self._plan_hyperliquid(exchange, sells, buys, prices,
                                                              shorts, total_value)
         except UnsupportedAccountMode as err:
