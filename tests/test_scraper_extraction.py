@@ -204,7 +204,7 @@ def test_parse_signal_maps_cash_to_usdc():
 
 
 def test_parse_signal_keeps_new_tickers_but_not_prose():
-    """A coin outside KNOWN_TOKENS is kept so Binance can decide whether it trades;
+    """A coin outside KNOWN_TOKENS is kept so Hyperliquid can decide whether it trades;
     lowercase words caught by the case-insensitive line pattern are not tickers."""
     text = "RSPS Signal:\n50% BTC\n10% of the book\n50% TAO"
     assert parse_signal(text) == {"BTC": 50.0, "TAO": 50.0}

@@ -5,7 +5,6 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from utils import command_handlers as ch
-from data.prices import PriceRateLimitError
 from data.scraper import TRWInvalidCredentialsError, TRWRateLimitError
 
 
@@ -272,21 +271,9 @@ async def test_poll_signal_skips_rebalance_within_drift_threshold(
 
 
 @pytest.mark.asyncio
-async def test_poll_signal_alerts_when_prices_are_rate_limited(
-        monkeypatch, fake_context, stub_portfolio, new_signal):
-    monkeypatch.setattr(ch, "_price_rate_limit_alerted_at", None)
-    stub_portfolio.listener.side_effect = PriceRateLimitError("coingecko 429")
-
-    await ch.poll_signal(fake_context)
-
-    assert ch._last_poll_status == "price API rate-limited"
-    assert "CoinGecko rate-limited" in fake_context.bot.sent[-1]
-
-
-@pytest.mark.asyncio
 async def test_poll_signal_reports_failed_rebalance(
         monkeypatch, fake_context, stub_portfolio, new_signal):
-    stub_portfolio.execute_rebalance.side_effect = RuntimeError("binance down")
+    stub_portfolio.execute_rebalance.side_effect = RuntimeError("hyperliquid down")
 
     await ch.poll_signal(fake_context)
 

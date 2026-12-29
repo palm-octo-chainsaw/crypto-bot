@@ -63,7 +63,7 @@ KNOWN_TOKENS = {
     "CASH", "USD", "STABLES", "STABLE",
 }
 # A token outside KNOWN_TOKENS is kept when written like a ticker, so a new coin in
-# a signal is not dropped before Binance is asked whether it trades it. Requiring
+# a signal is not dropped before Hyperliquid is asked whether it lists it. Requiring
 # capitals keeps prose ("10% of the book") out, since the line pattern ignores case.
 UNLISTED_TICKER = re.compile(r"(?=[A-Z0-9]*[A-Z])[A-Z0-9]{2,10}")
 

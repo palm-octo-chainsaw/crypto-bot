@@ -17,7 +17,7 @@ from portfolio import Portfolio, STABLE
 import constants
 from constants import CHAT_ID
 from data.scraper import fetch_signal as scrape_signal, TRWRateLimitError, TRWInvalidCredentialsError
-from data.prices import PriceRateLimitError, hyperliquid_lists
+from data.prices import hyperliquid_lists
 from data import fx
 from data.database import (
     DisplayRate, record_signal, get_latest_message_timestamp, get_latest_allocations,
@@ -97,8 +97,6 @@ def _secret_values() -> list[str]:
     """Credentials that must never reach the chat, longest first so a secret
     containing another is replaced whole."""
     values = [
-        constants.BINANCE_API_KEY, constants.BINANCE_API_SECRET,
-        constants.KRAKEN_API_KEY, constants.KRAKEN_API_SECRET,
         constants.HYPERLIQUID_PRIVATE_KEY,
         constants.BOT_TOKEN, constants.DATABASE_URL, constants.META_MASK,
         constants.TRW_PASSWORD, constants.TRW_TOTP_SECRET,
@@ -198,11 +196,8 @@ async def set_bot_commands(bot: ExtBot) -> None:
 
 async def post_init(application: Application) -> None:
     await set_bot_commands(application.bot)
-    hyperliquid_trades = constants.on_hyperliquid() or constants.SHORTS_ENABLED
-    if hyperliquid_trades and not (constants.HYPERLIQUID_ACCOUNT_ADDRESS
-                                   and constants.HYPERLIQUID_PRIVATE_KEY):
-        logger.warning("Hyperliquid trades, but its credentials are missing — "
-                       "rebalances will not trade there")
+    if not (constants.HYPERLIQUID_ACCOUNT_ADDRESS and constants.HYPERLIQUID_PRIVATE_KEY):
+        logger.warning("Hyperliquid credentials are missing — rebalances will not trade")
     if CHAT_ID:
         await _send_with_retry(
             application.bot.send_message,
@@ -355,24 +350,6 @@ def _format_portfolio_section() -> list[str]:
     return lines
 
 
-def _ping_binance() -> str:
-    try:
-        client = portfolio.balance.binance_client
-        if client is None:
-            return "Binance: ⚠️ no credentials"
-        client.ping()
-        return "Binance: ✅"
-    except Exception as err:
-        return f"Binance: ❌ ({err})"
-
-
-def _ping_arbitrum() -> str:
-    try:
-        return "Arbitrum: ✅" if portfolio.balance.w3.is_connected() else "Arbitrum: ❌"
-    except Exception as err:
-        return f"Arbitrum: ❌ ({err})"
-
-
 def _ping_hyperliquid() -> str:
     try:
         return "Hyperliquid: ✅" if hyperliquid_lists("BTC") else "Hyperliquid: ❌"
@@ -381,9 +358,7 @@ def _ping_hyperliquid() -> str:
 
 
 def _format_connectivity_section() -> list[str]:
-    if constants.on_hyperliquid():
-        return ["🔌 *Connectivity*", _ping_hyperliquid()]
-    return ["🔌 *Connectivity*", _ping_binance(), _ping_arbitrum()]
+    return ["🔌 *Connectivity*", _ping_hyperliquid()]
 
 
 def _format_trades_section() -> list[str]:
@@ -588,21 +563,12 @@ async def get_leverage_balance(update: Update, context: ContextTypes.DEFAULT_TYP
 async def rebalance(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     live = context.args and context.args[0].lower() == "live"
     if live:
-        if constants.on_hyperliquid():
-            venues = "Hyperliquid"
-        else:
-            venues = "Binance and Hyperliquid" if constants.SHORTS_ENABLED else "Binance"
         await _send_with_retry(
             update.message.reply_text,
-            f"⚠️ *LIVE MODE* — executing real trades on {venues}...", parse_mode="Markdown"
+            "⚠️ *LIVE MODE* — executing real trades on Hyperliquid...", parse_mode="Markdown"
         )
     try:
         result = portfolio.execute_rebalance(dry_run=not live)
-    except PriceRateLimitError as error:
-        logger.warning("rebalance: CoinGecko rate-limited: %s", error)
-        await _reply(update, "⏳ CoinGecko rate-limited — no trades placed. Try again shortly.",
-                     formatted=False)
-        return
     except Exception as error:
         logger.exception("rebalance failed: %s", error)
         # Past the LIVE notice, the user cannot tell from a generic error whether
@@ -822,11 +788,9 @@ async def fetch_signal(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 SCRAPE_FAILURE_ALERT_THRESHOLD = 3
 RATE_LIMIT_COOLDOWN = timedelta(minutes=40)
-PRICE_RATE_LIMIT_ALERT_COOLDOWN = timedelta(minutes=10)
 _scrape_failure_count = 0
 _rate_limit_until: datetime | None = None
 _credentials_invalid: bool = False
-_price_rate_limit_alerted_at: datetime | None = None
 
 
 def _cooldown_remaining(now: datetime) -> timedelta | None:
@@ -846,25 +810,6 @@ def _set_rate_limit_cooldown(now: datetime, error: TRWRateLimitError) -> timedel
     duration = timedelta(minutes=minutes)
     _rate_limit_until = now + duration
     return duration
-
-
-async def _alert_price_rate_limit(context: ContextTypes.DEFAULT_TYPE, error: Exception) -> None:
-    """Send a Telegram alert on CoinGecko 429, throttled to one per cooldown window."""
-    global _price_rate_limit_alerted_at
-    now = datetime.now(timezone.utc)
-    if (
-        _price_rate_limit_alerted_at is not None
-        and now - _price_rate_limit_alerted_at < PRICE_RATE_LIMIT_ALERT_COOLDOWN
-    ):
-        return
-    _price_rate_limit_alerted_at = now
-    logger.warning("CoinGecko rate-limited: %s", error)
-    await _send_with_retry(
-        context.bot.send_message,
-        chat_id=CHAT_ID,
-        text="⏳ *CoinGecko rate-limited* — price fetches failing. Will retry next poll.",
-        parse_mode="Markdown",
-    )
 
 
 def _poll_skip_status(allocations: dict, signal_time: str | None) -> str | None:
@@ -988,12 +933,7 @@ async def poll_signal(context: ContextTypes.DEFAULT_TYPE) -> None:
         parse_mode="Markdown",
     )
 
-    try:
-        check_summary = portfolio.listener()
-    except PriceRateLimitError as error:
-        _last_poll_status = "price API rate-limited"
-        await _alert_price_rate_limit(context, error)
-        return
+    check_summary = portfolio.listener()
     if not portfolio.send_rebalance and not shorts_changed:
         _last_poll_status = "new signal applied (within drift threshold)"
         await _send_with_retry(
@@ -1006,10 +946,6 @@ async def poll_signal(context: ContextTypes.DEFAULT_TYPE) -> None:
 
     try:
         result = portfolio.execute_rebalance(dry_run=False)
-    except PriceRateLimitError as error:
-        _last_poll_status = "price API rate-limited"
-        await _alert_price_rate_limit(context, error)
-        return
     except Exception as error:
         logger.exception("poll_signal rebalance failed: %s", error)
         _last_poll_status = "rebalance failed"

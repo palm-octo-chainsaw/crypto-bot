@@ -93,16 +93,6 @@ def test_signal_section_degrades_when_database_unreachable(monkeypatch):
     assert "no db" in out
 
 
-def test_connectivity_arbitrum_error(monkeypatch, stub_portfolio):
-    stub_portfolio.balance.w3.is_connected.side_effect = RuntimeError("rpc down")
-    assert "Arbitrum: ❌ (rpc down)" in ch._ping_arbitrum()
-
-
-def test_connectivity_arbitrum_disconnected(monkeypatch, stub_portfolio):
-    stub_portfolio.balance.w3.is_connected.return_value = False
-    assert ch._ping_arbitrum() == "Arbitrum: ❌"
-
-
 def test_trades_section_degrades_when_query_fails(monkeypatch):
     def boom(limit=5):
         raise RuntimeError("relation trades does not exist")
@@ -184,7 +174,7 @@ async def test_performance_command_replies(monkeypatch, fake_context, stub_portf
 
 @pytest.mark.asyncio
 async def test_performance_command_reports_generic_error(monkeypatch, fake_context, stub_portfolio):
-    stub_portfolio.update_portfolio.side_effect = RuntimeError("binance down")
+    stub_portfolio.update_portfolio.side_effect = RuntimeError("hyperliquid down")
     fake_context.args = []
     update = _make_update()
 
@@ -321,7 +311,7 @@ async def test_get_spot_balance_lists_perps_below_the_holdings(fake_context, stu
 
 @pytest.mark.asyncio
 async def test_get_spot_balance_reports_generic_error(fake_context, stub_portfolio):
-    stub_portfolio.update_portfolio.side_effect = RuntimeError("binance down")
+    stub_portfolio.update_portfolio.side_effect = RuntimeError("hyperliquid down")
     update = _make_update()
 
     await ch.get_spot_balance(update, fake_context)

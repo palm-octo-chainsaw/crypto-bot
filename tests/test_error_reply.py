@@ -10,12 +10,12 @@ def _raised(error):
 
 
 def test_error_reply_includes_the_traceback():
-    reply = ch.format_error_reply("⚠️ Headline", _raised(RuntimeError("binance 503")))
+    reply = ch.format_error_reply("⚠️ Headline", _raised(RuntimeError("hyperliquid 503")))
 
     assert reply.startswith("⚠️ Headline\n\n<pre>")
     assert reply.endswith("</pre>")
     assert "Traceback" in reply
-    assert "RuntimeError: binance 503" in reply
+    assert "RuntimeError: hyperliquid 503" in reply
 
 
 def test_error_reply_escapes_html():
@@ -26,7 +26,7 @@ def test_error_reply_escapes_html():
 
 
 def test_error_reply_redacts_secrets(monkeypatch):
-    monkeypatch.setattr(ch.constants, "BINANCE_API_SECRET", "s3cr3t-value")
+    monkeypatch.setattr(ch.constants, "HYPERLIQUID_PRIVATE_KEY", "s3cr3t-value")
     monkeypatch.setattr(ch.constants, "DATABASE_URL", "postgresql://bot:dbpass@db:5432/bot")
 
     reply = ch.format_error_reply(

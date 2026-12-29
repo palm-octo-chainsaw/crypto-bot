@@ -1,10 +1,7 @@
 from utils.helpers import load_json, setup_logging, split_shorts
 from data.prices import fetch_prices
 from data.fx import money, rate_now
-from data.trading import (
-    create_binance, create_hyperliquid, find_direct_pair, place_order,
-    place_market_buy_cost, apply_precision, effective_min_usd,
-)
+from data.trading import create_hyperliquid
 from data.database import Fee, record_snapshot, record_trade, get_latest_signal_id, get_latest_allocations
 from data.hyperliquid_account import UNIFIED, UnsupportedAccountMode, perp_coin
 from data.hyperliquid_book import OIL_NAMES, account_state, execute_legs, mid_price, open_perps, perp_symbol
@@ -14,9 +11,8 @@ from summary import Summary
 from data.balance import Balance
 import constants
 from constants import (
-    BINANCE_API_KEY, BINANCE_API_SECRET,
     HYPERLIQUID_ACCOUNT_ADDRESS, HYPERLIQUID_PRIVATE_KEY,
-    MIN_TRADE_USD, REBALANCE_RESERVE_PCT, MANUAL_ASSETS,
+    MIN_TRADE_USD, REBALANCE_RESERVE_PCT,
 )
 
 
@@ -26,25 +22,17 @@ STABLE = "USDC"
 REBALANCE_THRESHOLD_PCT = 3.0
 # Summary lines for tokens both held and targeted below this are dust and left out.
 SUMMARY_MIN_PCT = 0.05
-ERR_SIZE_BELOW_PRECISION = "size below precision"
-# Below a cent, a cross-matched leg counts as fully executed rather than leftover.
-MATCHED_USD = 0.01
-
-
-def _is_directly_tradeable(exchange, token: str, stable: str) -> bool:
-    return bool(find_direct_pair(exchange, token, stable)) or \
-           bool(find_direct_pair(exchange, stable, token))
+# USDC missing by less than a cent is rounding, not a shortfall to report.
+MIN_SHORTFALL_USD = 0.01
 
 
 def _trade_status(trade: dict) -> str:
-    if trade.get("manual"):
-        return "manual"
     if trade.get("dust"):
         return "dust"
     if trade.get("skipped"):
         return "skipped"
-    if trade.get("unavailable"):
-        return "unavailable"
+    if trade.get("unfunded"):
+        return "unfunded"
     if trade.get("error"):
         return "error"
     if trade.get("dry_run"):
@@ -63,13 +51,8 @@ def _format_trade_line(trade: dict) -> str:
     status = _trade_status(trade)
     symbol = OIL_NAMES.get(trade["symbol"], trade["symbol"])
     side = _side_label(trade)
-    amount = trade.get("amount")
-    cost = trade.get("cost")
-    qty = f"${cost:.2f} {STABLE}" if amount in (None, 0) and cost else f"`{amount}`"
+    qty = f"`{trade.get('amount')}`"
 
-    if status == "manual":
-        return (f"✋ MANUAL {side} {symbol} ({money(trade['usd_value'])}) — "
-                f"no bot venue trades {symbol}, execute it manually")
     if status == "dust":
         return (f"🔸 DUST {symbol} ({money(trade['usd_value'])}) — "
                 f"below {money(trade.get('min_usd', MIN_TRADE_USD))} minimum")
@@ -77,15 +60,9 @@ def _format_trade_line(trade: dict) -> str:
         if trade.get("short"):
             return f"⏭️ SKIP {symbol} short — no Hyperliquid perp, held in {STABLE}"
         return f"⏭️ SKIP {symbol} — no exchange pair available"
-    if status == "unavailable" and trade.get("venue") == Balance.HYPERLIQUID:
-        where = trade.get("held_on")
-        fix = f"its {STABLE} sits on {where}" if where else f"deposit {STABLE} there"
+    if status == "unfunded":
         return (f"🚧 {trade['label']} — not all opened, Hyperliquid is ${trade['usd_value']:.2f} "
-                f"{STABLE} short ({fix})")
-    if status == "unavailable":
-        where = trade.get("held_on") or "another venue"
-        return (f"🚧 {symbol} — {money(trade['usd_value'])} of the {side.lower()} leg is not "
-                f"executable on {trade.get('venue', 'the venue')}, it sits on {where}")
+                f"{STABLE} short (deposit {STABLE} there)")
     if status == "error":
         return f"❌ {side} {symbol}: trade failed (see logs)"
     if status == "dry_run":
@@ -96,19 +73,13 @@ def _format_trade_line(trade: dict) -> str:
 def _trade_valuation(order: dict, prices: dict) -> tuple[float | None, float | None]:
     """USD (price, value) of a filled order, from the fill where the venue reports it.
 
-    Against STABLE the fill's average price and cost are already USD. A cross-pair
-    fill is priced in its quote coin (ETH/BTC in BTC), so it falls back to the
-    rebalance-time USD price of the base.
+    Everything trades against STABLE, so the fill's average price and cost are
+    already USD.
     """
-    base, _, quote = (order.get("symbol") or "").partition("/")
+    base = (order.get("symbol") or "").split("/")[0]
     amount = order.get("amount") or 0
-    # A perp is quoted "USDC:USDC", the second half naming the settlement coin.
-    if quote.split(":")[0] == STABLE:
-        price = order.get("average") or order.get("price") or prices.get(base)
-        usd_value = order.get("cost") or (amount * price if price else None)
-    else:
-        price = prices.get(base)
-        usd_value = amount * price if price else None
+    price = order.get("average") or order.get("price") or prices.get(base)
+    usd_value = order.get("cost") or (amount * price if price else None)
     return price, usd_value
 
 
@@ -123,9 +94,7 @@ class Portfolio:
         self.summary: Summary = Summary()
         self.balance: Balance = Balance()
         self.targets: dict = load_json("config/targets.json")
-        self.balance.track_symbols(self.targets)
-        self.venues: dict = self.balance.get_venue_balances()
-        self.holdings: dict = Balance.aggregate(self.venues)
+        self.holdings: dict = self.balance.holdings(self.targets)
         self.send_rebalance: bool = False
 
     def get_targets(self) -> dict:
@@ -155,39 +124,10 @@ class Portfolio:
         return f"⚠️ Not tracked by the bot, left in {STABLE}: {listed}"
 
     def update_portfolio(self) -> None:
-        self.balance.refresh_binance_balances()
-        # After the refresh, which would clear a degraded flag a failed listing check sets.
         # Every target key counts, including 0%: a token the latest signal dropped is
         # still held until the rebalance sells it.
-        self.balance.track_symbols(self.targets)
-        self.venues = self.balance.get_venue_balances()
-        self.holdings = Balance.aggregate(self.venues)
+        self.holdings = self.balance.holdings(self.targets)
         logger.debug("Portfolio updated: %s", self.holdings)
-
-    def _held_off_venue(self, token: str, venue: str) -> dict[str, float]:
-        """How much of `token` sits on venues other than `venue`, keyed by venue.
-
-        Empty when the per-venue breakdown is unavailable, so callers report nothing
-        rather than guessing at a location for a shortfall they cannot explain.
-        """
-        venues = getattr(self, "venues", None) or {}
-        return {name: held.get(token, 0.0) for name, held in venues.items()
-                if name != venue and held.get(token, 0.0) > 0}
-
-    def _unavailable_leg(self, symbol: str, side: str, token: str, amount: float,
-                         usd_value: float, venue: str) -> dict | None:
-        """A leg the plan wanted but `venue` cannot fill, because the coins are elsewhere.
-
-        Reported only for the part actually traceable to another venue — a shortfall
-        from a stale snapshot or an open order is not a transfer problem and would just
-        be noise."""
-        elsewhere = self._held_off_venue(token, venue)
-        stranded = min(amount, sum(elsewhere.values()))
-        if stranded <= 0:
-            return None
-        return {"symbol": symbol, "side": side, "amount": stranded, "venue": venue,
-                "usd_value": usd_value * stranded / amount if amount else 0.0,
-                "held_on": ", ".join(sorted(elsewhere)), "unavailable": True}
 
     def fetch_live_data(self) -> tuple[dict, dict, float]:
         prices = fetch_prices(list(self.holdings))
@@ -266,11 +206,9 @@ class Portfolio:
     def perp_lines(self) -> list[str]:
         """/balance's perp section: each open Hyperliquid perp's size and side.
 
-        Empty when the bot trades no perps or none are open; a notice when they
-        cannot be read, so the balances above it are still shown.
+        Empty when none are open; a notice when they cannot be read, so the
+        balances above it are still shown.
         """
-        if not (constants.on_hyperliquid() or constants.SHORTS_ENABLED):
-            return []
         if not HYPERLIQUID_ACCOUNT_ADDRESS or not HYPERLIQUID_PRIVATE_KEY:
             return ["⚠️ Hyperliquid credentials not set — perps not shown."]
         try:
@@ -337,9 +275,8 @@ class Portfolio:
 
         degraded = self.balance.degraded
         if degraded:
-            venues = ", ".join(sorted(degraded))
-            logger.error("Balances degraded (%s) — recording snapshot as partial", venues)
-            self.summary.add_summary(f"\n⚠️ Partial snapshot — balance fetch failed ({venues})")
+            logger.error("Balances degraded — recording snapshot as partial")
+            self.summary.add_summary("\n⚠️ Partial snapshot — Hyperliquid balance fetch failed")
 
         # Recorded either way: a partial row keeps the audit trail without ever
         # being read back as a baseline (see data.database._clean_snapshot).
@@ -350,13 +287,13 @@ class Portfolio:
             prices=prices,
             values_usd=values,
             targets=self.targets,
-            partial=bool(degraded),
+            partial=degraded,
             display_rate=rate_now(),
         )
         return self.summary.flush_summary()
 
     def _plan_trades(self, rebalance: dict, prices: dict) -> tuple[dict, dict, list]:
-        """Classify rebalance amounts into sells, buys, and non-executed (dust/manual) trades."""
+        """Classify rebalance amounts into sells, buys, and trades too small to execute."""
         sells, buys, skipped = {}, {}, []
         for symbol, amount in rebalance.items():
             if symbol == STABLE or abs(amount) < 1e-6:
@@ -371,233 +308,11 @@ class Portfolio:
             if usd_value < MIN_TRADE_USD:
                 logger.info("Trade for %s ($%.2f) below minimum $%.2f — skipping", symbol, usd_value, MIN_TRADE_USD)
                 skipped.append({"symbol": symbol, "side": side, "amount": amount, "usd_value": usd_value, "dust": True})
-            elif symbol in MANUAL_ASSETS and not constants.on_hyperliquid():
-                logger.info("Trade for %s ($%.2f) is manual-only — no bot venue trades it", symbol, usd_value)
-                skipped.append({"symbol": symbol, "side": side, "amount": abs(amount),
-                                "usd_value": usd_value, "manual": True})
             elif amount < 0:
                 sells[symbol] = abs(amount)
             else:
                 buys[symbol] = amount
         return sells, buys, skipped
-
-    def _execute_cross_pairs(self, exchange, sells: dict, buys: dict, prices: dict, dry_run: bool) -> list:
-        """Match sell/buy legs via direct cross-pairs (e.g. ETH/BTC) before routing through STABLE.
-        Mutates `sells` and `buys` to reduce or remove fully-matched legs."""
-        results = []
-        if not sells or not buys:
-            return results
-        free = dict(exchange.fetch_balance().get("free", {}))
-
-        # sells loses fully-matched legs inside the loop, so iterate over a copy.
-        for sell_token in list(sells):  # NOSONAR S7504: copy needed, sells is mutated
-            results.extend(self._match_sell_leg(exchange, sell_token, sells, buys, prices, free, dry_run))
-        return results
-
-    def _match_sell_leg(self, exchange, sell_token: str, sells: dict, buys: dict, prices: dict,
-                        free: dict, dry_run: bool) -> list:
-        """Cross-trade one sell leg against each buy leg until the sell leg is used up."""
-        results = []
-        # buys loses fully-matched legs inside the loop, so iterate over a copy.
-        for buy_token in list(buys):  # NOSONAR S7504: copy needed, buys is mutated
-            if sell_token == buy_token:
-                continue
-            leg = self._plan_cross_leg(exchange, sell_token, buy_token, sells, buys, prices, free)
-            if leg is None:
-                continue
-
-            symbol, side, amount, actual_sell, cross_min = leg
-            try:
-                order = place_order(exchange, symbol, side, amount, dry_run)
-            except Exception as err:
-                logger.error("Cross trade error %s->%s via %s: %s", sell_token, buy_token, symbol, err)
-                results.append({"symbol": symbol, "side": side, "amount": amount, "error": str(err)})
-                continue
-
-            results.append(order)
-            if self._settle_cross_leg(sell_token, buy_token, actual_sell, cross_min,
-                                      sells, buys, prices, free):
-                break
-        return results
-
-    def _plan_cross_leg(self, exchange, sell_token: str, buy_token: str, sells: dict, buys: dict,
-                        prices: dict, free: dict) -> tuple | None:
-        """Size a direct cross-trade between two legs, or None when no worthwhile trade exists.
-
-        Returns (symbol, side, order_amount, sell_token_amount, min_usd)."""
-        direct = find_direct_pair(exchange, sell_token, buy_token)
-        if not direct:
-            return None
-
-        symbol, side = direct
-        cross_min = effective_min_usd(exchange, symbol, MIN_TRADE_USD)
-        matched_usd = min(
-            sells[sell_token] * prices[sell_token],
-            buys[buy_token] * prices[buy_token],
-        )
-        if matched_usd < cross_min:
-            return None
-
-        # Free balance on this venue is the authority on what can settle here;
-        # the aggregate portfolio may count coins sitting on Kraken or Arbitrum.
-        free_amount = float(free.get(sell_token, 0.0))
-        if free_amount <= 0:
-            return None
-        actual_sell = min(matched_usd / prices[sell_token], free_amount)
-        if actual_sell <= 0 or actual_sell * prices[sell_token] < cross_min:
-            return None  # not enough free balance to make this a non-dust cross-trade
-
-        if side == "sell":
-            order_amount = actual_sell
-        else:
-            order_amount = actual_sell * prices[sell_token] / prices[buy_token]
-        try:
-            amount = apply_precision(exchange, symbol, order_amount)
-        except Exception as err:
-            logger.warning("Cross precision error %s->%s via %s: %s", sell_token, buy_token, symbol, err)
-            return None
-        if amount <= 0:
-            return None
-        return symbol, side, amount, actual_sell, cross_min
-
-    @staticmethod
-    def _settle_cross_leg(sell_token: str, buy_token: str, actual_sell: float, cross_min: float,
-                          sells: dict, buys: dict, prices: dict, free: dict) -> bool:
-        """Deduct a filled cross-trade from both legs. True when the sell leg is used up."""
-        executed_usd = actual_sell * prices[sell_token]
-        sells[sell_token] = max(0.0, sells[sell_token] - executed_usd / prices[sell_token])
-        buys[buy_token] = max(0.0, buys[buy_token] - executed_usd / prices[buy_token])
-        free[sell_token] = float(free.get(sell_token, 0.0)) - actual_sell
-        # A remainder too small for another cross-trade stays in the plan, so
-        # the USDC route either trades it or reports it as dust; only a fully
-        # matched leg is removed.
-        if buys[buy_token] * prices[buy_token] < MATCHED_USD:
-            buys.pop(buy_token, None)
-        if sells[sell_token] * prices[sell_token] < MATCHED_USD:
-            sells.pop(sell_token, None)
-            return True  # this sell_token is done; move to the next
-        # Nothing left of this sell_token that another cross could take.
-        return sells[sell_token] * prices[sell_token] < cross_min
-
-    def _execute_sells(self, exchange, sells: dict, prices: dict, dry_run: bool) -> list:
-        """Sell each token's planned amount, capped at what this venue holds free.
-
-        The plan is sized against the aggregate portfolio, but only the free balance on
-        this exchange can settle — the rest of the position may be on Kraken or Arbitrum
-        with no transfer path to here. Capping (rather than scaling by the aggregate)
-        sells the full intent whenever the venue can cover it, and the exact remainder
-        is reported instead of quietly shrinking the trade.
-        """
-        results = []
-        if not sells:
-            return results
-        free = exchange.fetch_balance().get("free", {})
-
-        for token, planned_amount in sells.items():
-            results.extend(self._sell_leg(
-                exchange, token, planned_amount, float(free.get(token, 0.0)), prices, dry_run))
-        return results
-
-    def _sell_leg(self, exchange, token: str, planned_amount: float, free_amount: float,
-                  prices: dict, dry_run: bool) -> list:
-        """One token's sell, followed by a note for any part of it held on another venue."""
-        symbol = f"{token}/{STABLE}"
-        if not _is_directly_tradeable(exchange, token, STABLE):
-            logger.info("Skipping %s — no Binance pair available", token)
-            return [{"symbol": symbol, "side": "sell", "amount": planned_amount, "skipped": True}]
-
-        sellable = min(planned_amount, max(free_amount, 0.0))
-        price = prices.get(token, 0.0)
-        shortfall = planned_amount - sellable
-        stranded = self._unavailable_leg(symbol, "sell", token, shortfall,
-                                         shortfall * price, Balance.BINANCE)
-        tail = [stranded] if stranded else []
-
-        if free_amount <= 0:
-            logger.warning("No free %s balance to sell on this venue", token)
-            return [{"symbol": symbol, "side": "sell", "amount": planned_amount,
-                     "error": "zero balance"}] + tail
-
-        sellable_usd = sellable * price
-        floor = effective_min_usd(exchange, symbol, MIN_TRADE_USD)
-        if sellable_usd < floor:
-            logger.info("Sellable %s ($%.2f) below minimum $%.2f — dust", token, sellable_usd, floor)
-            return [{"symbol": symbol, "side": "sell", "amount": sellable,
-                     "usd_value": sellable_usd, "min_usd": floor, "dust": True}] + tail
-        try:
-            sell_amount = apply_precision(exchange, symbol, sellable)
-        except Exception as err:
-            logger.warning("Sell precision error for %s (free=%s sellable=%s): %s",
-                           token, free_amount, sellable, err)
-            return [{"symbol": symbol, "side": "sell", "amount": 0,
-                     "error": ERR_SIZE_BELOW_PRECISION}] + tail
-        if sell_amount <= 0:
-            logger.warning("Sell size for %s rounded to 0 (free=%s sellable=%s)",
-                           token, free_amount, sellable)
-            return [{"symbol": symbol, "side": "sell", "amount": 0,
-                     "error": ERR_SIZE_BELOW_PRECISION}] + tail
-
-        try:
-            return [place_order(exchange, symbol, "sell", sell_amount, dry_run)] + tail
-        except Exception as err:
-            logger.error("Trade error on sell %s: %s", token, err)
-            return [{"symbol": symbol, "side": "sell", "amount": sell_amount,
-                     "error": str(err)}] + tail
-
-    def _execute_buys(self, exchange, buys: dict, prices: dict, dry_run: bool) -> list:
-        """Spend per-token fraction of fresh free USDC (quoteOrderQty) weighted by intended USD."""
-        results = []
-        if not buys:
-            return results
-        free = exchange.fetch_balance().get("free", {})
-        free_stable = float(free.get(STABLE, 0.0))
-
-        total_intended_usd = sum(amt * prices[tok] for tok, amt in buys.items())
-        # The plan was sized against STABLE pooled across every venue, but only this
-        # exchange's balance can fund these orders and there is no transfer path to it.
-        # Name the difference, rather than letting the shortfall look like a smaller plan.
-        shortfall_usd = max(0.0, total_intended_usd - free_stable)
-        stranded = self._unavailable_leg(STABLE, "buy", STABLE, shortfall_usd,
-                                         shortfall_usd, Balance.BINANCE)
-
-        if total_intended_usd <= 0 or free_stable <= 0:
-            for token, amount in buys.items():
-                results.append({"symbol": f"{STABLE}/{token}", "side": "buy", "amount": amount,
-                                "error": f"no {STABLE} to spend"})
-            if stranded:
-                results.append(stranded)
-            return results
-
-        # Spend each token's intended USD, scaling the whole plan down proportionally
-        # only when free stable can't cover it. Without the cap, a single buy leg would
-        # consume the entire free balance regardless of its target allocation.
-        scale = min(1.0, free_stable / total_intended_usd)
-        if stranded:
-            results.append(stranded)
-
-        for token, planned_amount in buys.items():
-            pair_display = f"{STABLE}/{token}"
-            if not _is_directly_tradeable(exchange, token, STABLE):
-                logger.info("Skipping %s — no Binance pair available", token)
-                results.append({"symbol": pair_display, "side": "buy", "amount": planned_amount, "skipped": True})
-                continue
-
-            intended_usd = planned_amount * prices[token]
-            cost = intended_usd * scale
-            symbol = f"{token}/{STABLE}"
-            floor = effective_min_usd(exchange, symbol, MIN_TRADE_USD)
-            if cost < floor:
-                logger.info("Buy for %s ($%.2f) below minimum $%.2f — dust", token, cost, floor)
-                results.append({"symbol": pair_display, "side": "buy", "amount": planned_amount,
-                                "usd_value": cost, "min_usd": floor, "dust": True})
-                continue
-            try:
-                results.append(place_market_buy_cost(exchange, symbol, cost, dry_run))
-            except Exception as err:
-                logger.error("Trade error on buy %s: %s", token, err)
-                results.append({"symbol": pair_display, "side": "buy", "amount": planned_amount,
-                                "cost": cost, "error": str(err)})
-        return results
 
     def _persist_trades(self, results: list, prices: dict) -> None:
         signal_id = get_latest_signal_id()
@@ -630,20 +345,16 @@ class Portfolio:
 
     def _refusal(self) -> str | None:
         """Why the rebalance cannot trade at all, or None when it can."""
-        if constants.on_hyperliquid():
-            if not (HYPERLIQUID_ACCOUNT_ADDRESS and HYPERLIQUID_PRIVATE_KEY):
-                return "⚠️ Hyperliquid credentials not set — cannot execute trades."
-        elif not BINANCE_API_KEY or not BINANCE_API_SECRET:
-            return "⚠️ Binance API credentials not set — cannot execute trades."
+        if not (HYPERLIQUID_ACCOUNT_ADDRESS and HYPERLIQUID_PRIVATE_KEY):
+            return "⚠️ Hyperliquid credentials not set — cannot execute trades."
 
         self.update_portfolio()
         if self.balance.degraded:
-            # A venue that failed to answer reports 0.0, so its holdings look sold
-            # already. Rebalancing on that sells the rest of the book down to match
-            # a portfolio that does not exist.
-            venues = ", ".join(sorted(self.balance.degraded))
-            logger.error("Refusing to rebalance: balances degraded (%s)", venues)
-            return f"⚠️ Balance fetch failed ({venues}) — refusing to trade on incomplete holdings."
+            # What could not be read counts as 0.0, so it looks sold already.
+            # Rebalancing on that trades the rest of the book toward a portfolio
+            # that does not exist.
+            logger.error("Refusing to rebalance: balances degraded")
+            return "⚠️ Hyperliquid balance fetch failed — refusing to trade on incomplete holdings."
 
         missing = sorted(set(self.holdings) - set(self.targets))
         if missing:
@@ -664,11 +375,12 @@ class Portfolio:
 
         sells, buys, skipped = self._plan_trades(rebalance, prices)
         untracked = self._untracked_notice()
-        traded, venue_notices, shorts_acted = self._trade(sells, buys, prices, total_value, dry_run)
+        traded, notice = self._execute_hyperliquid(sells, buys, prices, total_value, dry_run)
+        shorts_acted = any(_trade_status(t) != "dust" for t in traded)
         results = skipped + traded
-        notices = [n for n in (untracked, *venue_notices) if n]
+        notices = [n for n in (untracked, notice) if n]
 
-        if not sells and not buys and not shorts_acted and not venue_notices:
+        if not sells and not buys and not shorts_acted and not notice:
             if results:
                 lines = ["🔄 *Rebalance — nothing executable*\n"] + [_format_trade_line(t) for t in results]
             else:
@@ -684,24 +396,6 @@ class Portfolio:
         lines += [_format_trade_line(t) for t in results]
         return "\n".join(lines)
 
-    def _trade(self, sells: dict, buys: dict, prices: dict, total_value: float,
-               dry_run: bool) -> tuple[list, list, bool]:
-        """Send the legs to their venues. Returns (results, venue notices, whether a short moved)."""
-        on_hyperliquid = constants.on_hyperliquid()
-        results, notices, shorts_acted = [], [], False
-        if (sells or buys) and not on_hyperliquid:
-            binance_results, notice = self._execute_binance(sells, buys, prices, dry_run)
-            results += binance_results
-            notices.append(notice)
-        if on_hyperliquid or constants.SHORTS_ENABLED:
-            # Off Hyperliquid, the longs went to Binance above and only the shorts are left.
-            longs = (sells, buys) if on_hyperliquid else ({}, {})
-            hyperliquid_results, notice = self._execute_hyperliquid(*longs, prices, total_value, dry_run)
-            results += hyperliquid_results
-            notices.append(notice)
-            shorts_acted = any(_trade_status(t) != "dust" for t in hyperliquid_results)
-        return results, [n for n in notices if n], shorts_acted
-
     def _execute_hyperliquid(self, sells: dict, buys: dict, prices: dict, total_value: float,
                              dry_run: bool) -> tuple[list, str | None]:
         """Trade Hyperliquid toward the longs given and the latest signal's shorts.
@@ -710,10 +404,6 @@ class Portfolio:
         positions as they are: reading a failure as "no shorts" would cover them all.
         """
         legs = (("sell", sells), ("buy", buys))
-        if not HYPERLIQUID_ACCOUNT_ADDRESS or not HYPERLIQUID_PRIVATE_KEY:
-            logger.error("SHORTS_ENABLED is set but Hyperliquid credentials are missing")
-            return [], "⚠️ Hyperliquid credentials not set — shorts left as they are."
-
         shorts, notice = self._latest_shorts()
         if shorts is None and not sells and not buys:
             return [], notice
@@ -733,7 +423,7 @@ class Portfolio:
 
         placed, short_usdc = execute_legs(exchange, exits, entries, dry_run)
         results += placed
-        if short_usdc >= MATCHED_USD:
+        if short_usdc >= MIN_SHORTFALL_USD:
             results.append(self._unfunded_leg(short_usdc, bool(buys), bool(shorts)))
         return results, notice
 
@@ -771,51 +461,12 @@ class Portfolio:
             exits, entries, results = exits + covers, entries + opens, results + skipped
         return exits, entries, results
 
-    def _unfunded_leg(self, usd: float, buys: bool, shorts: bool) -> dict:
-        """The USDC the buys and opens fell short by, and where that USDC sits."""
+    @staticmethod
+    def _unfunded_leg(usd: float, buys: bool, shorts: bool) -> dict:
+        """The USDC the buys and opens fell short by."""
         if buys and shorts:
             label = "Buys and shorts"
         else:
             label = "Buys" if buys else "Shorts"
-        elsewhere = self._held_off_venue(STABLE, Balance.HYPERLIQUID)
         return {"symbol": STABLE, "side": "sell", "amount": usd, "usd_value": usd,
-                "venue": Balance.HYPERLIQUID, "label": label,
-                "held_on": ", ".join(sorted(elsewhere)), "unavailable": True}
-
-    def _execute_binance(self, sells: dict, buys: dict, prices: dict,
-                         dry_run: bool) -> tuple[list, str | None]:
-        """Run the Binance legs, returning (results, notice).
-
-        An unreachable Binance is reported per leg rather than by returning early, so
-        every planned leg still reaches _persist_trades and the message the user sees.
-        """
-        try:
-            exchange = create_binance(BINANCE_API_KEY, BINANCE_API_SECRET)
-        except Exception as err:
-            logger.error("Failed to connect to Binance: %s", err)
-            unattempted = _unattempted_legs((("sell", sells), ("buy", buys)),
-                                            f"Binance unreachable: {err}")
-            leg_count = len(unattempted)
-            return unattempted, f"⚠️ Failed to connect to Binance — {leg_count} leg(s) not attempted. Check logs for details."
-
-        # Each stage opens with a fetch_balance(). One that fails leaves the legs it
-        # and later stages would have traded unattempted, but the orders earlier
-        # stages already placed must still reach the results.
-        results = []
-        stages = (
-            (lambda: self._execute_cross_pairs(exchange, sells, buys, prices, dry_run),
-             (("sell", sells), ("buy", buys))),
-            (lambda: self._execute_sells(exchange, sells, prices, dry_run),
-             (("sell", sells), ("buy", buys))),
-            (lambda: self._execute_buys(exchange, buys, prices, dry_run),
-             (("buy", buys),)),
-        )
-        for run, remaining in stages:
-            try:
-                results.extend(run())
-            except Exception as err:
-                logger.exception("Binance stage failed: %s", err)
-                unattempted = _unattempted_legs(remaining, f"Binance error: {err}")
-                notice = f"⚠️ Binance failed mid-rebalance — {len(unattempted)} leg(s) not attempted. Check logs for details."
-                return results + unattempted, notice
-        return results, None
+                "label": label, "unfunded": True}

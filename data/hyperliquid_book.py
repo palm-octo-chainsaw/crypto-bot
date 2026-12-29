@@ -147,7 +147,7 @@ def execute_legs(exchange, exits: list[Leg], entries: list[Leg],
     Entries are scaled down together when the USDC cannot carry them all, and the
     USDC that would have carried the rest is returned — the margin, not the
     notional, so a levered short asks for no more than it would tie up — so the
-    caller can say where that USDC sits.
+    caller can report it.
     """
     results = [_place(exchange, leg, dry_run) for leg in exits]
     if not entries:

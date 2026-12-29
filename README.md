@@ -1,11 +1,11 @@
 # crypto-telegram-bot
 
-A Telegram bot for tracking a multi-source crypto portfolio, executing rebalancing trades on Binance, and automatically fetching signal allocations.
+A Telegram bot for tracking a crypto portfolio on Hyperliquid, executing rebalancing trades there, and automatically fetching signal allocations.
 
 ## Features
 
-- **Multi-source balance aggregation** — combines on-chain wallets, Binance, and Kraken into a single portfolio view
-- **Portfolio rebalancing** — computes per-asset deltas against target allocations and executes market orders on Binance
+- **Portfolio tracking** — combines a Hyperliquid account's spot coins, perps and USDC into a single portfolio view
+- **Portfolio rebalancing** — computes per-asset deltas against target allocations and executes market orders on Hyperliquid
 - **Signal scraping** — fetches RSPS signal allocations via headless browser with a session you log in to by hand, with timestamp-based deduplication
 - **Stale signal detection** — reads each message's posting time from its ID and auto-clicks "See present" to ensure the latest signal is fetched
 - **Shutdown notifications** — sends a Telegram message when the bot stops
@@ -14,23 +14,17 @@ A Telegram bot for tracking a multi-source crypto portfolio, executing rebalanci
 - **Leverage token tracking** — monitors ERC-20 leverage tokens on Arbitrum
 - **Telegram interface** — all commands available via bot
 
-## Supported Assets & Sources
+## Supported Assets
 
-| Asset | Sources |
-|-------|---------|
-| BTC | Binance + Kraken |
-| ETH | Arbitrum (native) + Binance + Kraken |
-| SOL | Binance + Kraken |
-| SUI | Binance |
-| XRP | Binance + Kraken |
-| DOGE | Binance + Kraken |
-| LINK | Binance + Kraken |
-| BNB | Binance |
-| USDC | Arbitrum (ERC-20) + Binance + Kraken |
-| PAXG | Kraken |
-| HYPE | Binance |
+| Asset | A long is held as |
+|-------|-------------------|
+| BTC, ETH, SOL, HYPE | Spot |
+| SUI, XRP, DOGE, LINK, BNB, NEAR, PAXG | 1x perp |
+| WTI OIL, BRENT OIL | 1x perp on trade.xyz |
+| Any other coin a signal names | 1x perp, when Hyperliquid lists one |
+| USDC | Spot balance, which also margins the perps |
 
-**Leverage tokens** (Arbitrum): `BTCBULL2X`, `BTCBULL4X`, `ETHBULL4X`
+**Leverage tokens** (Arbitrum): `BTCBULL2X`, `BTCBULL4X`, `ETHBULL4X`. Only `/leverage` shows them; they are not part of the portfolio.
 
 ## Setup
 
@@ -53,16 +47,12 @@ CHAT_ID=your_chat_id
 # When set, these users can also use the bot in a private chat.
 ALLOWED_USER_IDS=123456789
 
-# EVM wallet (Arbitrum token balances)
+# Hyperliquid — see "The Hyperliquid account" below
+HYPERLIQUID_ACCOUNT_ADDRESS=your_hyperliquid_main_address
+HYPERLIQUID_PRIVATE_KEY=your_hyperliquid_api_wallet_private_key
+
+# EVM wallet (optional) — the leverage tokens /leverage shows
 META_MASK=your_evm_wallet_address
-
-# Binance (balance tracking + trade execution)
-BINANCE_API_KEY=your_binance_api_key
-BINANCE_API_SECRET=your_binance_api_secret
-
-# Kraken (balance tracking only)
-KRAKEN_API_KEY=your_kraken_api_key
-KRAKEN_API_SECRET=your_kraken_api_secret
 
 # Currency values are shown in (optional, default EUR; /currency changes it)
 DISPLAY_CURRENCY=EUR
@@ -73,13 +63,8 @@ DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/...
 # Trade settings (optional)
 MIN_TRADE_USD=1.0
 
-# Execution venue (optional, default binance) — see "The book on Hyperliquid" below
-EXECUTION_VENUE=binance
-
 # Shorts (optional, default false) — see "Shorts in signals" below
 SHORTS_ENABLED=false
-HYPERLIQUID_ACCOUNT_ADDRESS=your_hyperliquid_main_address
-HYPERLIQUID_PRIVATE_KEY=your_hyperliquid_api_wallet_private_key
 SHORT_LEVERAGE=1
 ```
 
@@ -130,37 +115,35 @@ Postgres cutover; the procedure it belonged to is in this repo's git history.
 | Command | Description |
 |---------|-------------|
 | `/check` | Show current allocation vs targets, flag assets that need rebalancing |
-| `/balance` | Show raw spot balances across all sources |
+| `/balance` | Show raw balances and open perps |
 | `/leverage` | Show leverage token balances |
 | `/total` | Show total portfolio value in the display currency |
 | `/currency [CODE]` | Show the display currency, or change it (e.g. `/currency USD`) |
 | `/get_targets` | Show current target allocations |
 | `/set_target SYMBOL PCT` | Update a target (e.g. `/set_target BTC 40`) |
 | `/rebalance` | Preview rebalancing trades (dry run) |
-| `/rebalance live` | Execute real market orders on Binance |
+| `/rebalance live` | Execute real market orders on Hyperliquid |
 | `/fetch_signal` | Fetch latest RSPS signal and update targets |
 | `/status` | Show scheduled poller status |
 | `/performance [24h\|7d\|30d\|all]` | Portfolio value change over a window |
 
 ## Degraded balance reads
 
-Every venue fetcher in `data/balance.py` falls back to `0.0` when its API call fails, so one dead
-venue cannot stop the rest of the portfolio from being priced. That fallback is indistinguishable
-from an empty wallet, so `Balance.degraded` records which venues could not be read, and two things
-follow from it:
+When Hyperliquid can't be read, `data/balance.py` falls back to `0.0`, which is indistinguishable
+from an empty account. `Balance.degraded` records that, and two things follow from it:
 
-- **Snapshots** are still written, but marked `partial`. Partial rows are kept for the audit trail
-  and excluded from every `/performance` baseline — an outage leaves a gap in the history rather
-  than a false percentage. (A Binance + Kraken outage once persisted a $2.64 total, which later
-  became a 7d baseline and reported +442,768%.)
-- **Rebalancing is refused outright.** A venue reporting `0.0` looks like its holdings were already
-  sold, and trading on that sells the rest of the book down to match a portfolio that doesn't exist.
+- **Rebalancing is refused outright.** Holdings that read `0.0` look like they were already sold, and
+  trading on that moves the rest of the book toward a portfolio that doesn't exist.
+- **Snapshots** are marked `partial`. Partial rows are kept for the audit trail and excluded from
+  every `/performance` baseline — an outage leaves a gap in the history rather than a false
+  percentage. (An exchange outage once persisted a $2.64 total, which later became a 7d baseline and
+  reported +442,768%.)
 
-Absent credentials count as degraded: the bot holds assets on all four venues, so a missing client
-means an incomplete read rather than an empty wallet. As a backstop for failures that report a
-plausible-looking total, `SNAPSHOT_GATE_MIN_RATIO` marks any snapshot below that fraction of the
-last clean one as partial; the gate disarms once that baseline is older than
-`SNAPSHOT_GATE_MAX_AGE_HOURS`, so a genuine collapse cannot wedge writes forever.
+A missing `HYPERLIQUID_ACCOUNT_ADDRESS` counts as degraded too: nothing was read, which is not the
+same as nothing held. As a backstop for failures that report a plausible-looking total,
+`SNAPSHOT_GATE_MIN_RATIO` marks any snapshot below that fraction of the last clean one as partial;
+the gate disarms once that baseline is older than `SNAPSHOT_GATE_MAX_AGE_HOURS`, so a genuine
+collapse cannot wedge writes forever.
 
 ## Architecture
 
@@ -168,10 +151,14 @@ last clean one as partial; the gate disarms once that baseline is older than
 run.py                          # Entry point, registers Telegram handlers
 ├── portfolio.py                # Portfolio state, rebalance logic, trade execution
 ├── data/
-│   ├── balance.py              # Multi-source balance aggregation
-│   ├── trading.py              # ccxt trade routing (Binance)
+│   ├── balance.py              # Hyperliquid holdings, leverage tokens on Arbitrum
+│   ├── hyperliquid_account.py  # Reading the account's USDC, coins and perps
+│   ├── hyperliquid_book.py     # Placing a rebalance's orders against the free USDC
+│   ├── longs.py                # A signal's longs, on spot or a 1x perp
+│   ├── shorts.py               # A signal's shorts, as perps
+│   ├── trading.py              # Hyperliquid orders through ccxt
 │   ├── database.py             # PostgreSQL signal/trade/snapshot storage
-│   ├── prices.py               # CoinGecko price fetching
+│   ├── prices.py               # Hyperliquid prices
 │   ├── fx.py                   # Display currency (USD → EUR etc.)
 │   └── scraper.py              # Signal scraper (Playwright)
 ├── utils/
@@ -187,26 +174,33 @@ run.py                          # Entry point, registers Telegram handlers
 
 The bot computes the delta between each asset's current allocation and its target. Assets more than 3% off trigger a rebalance warning on `/check`.
 
-`/rebalance` shows the exact trades needed. `/rebalance live` executes them as market orders:
+`/rebalance` shows the exact trades needed. `/rebalance live` executes them as market orders on
+Hyperliquid, each capped 1% through the mid:
 
-All assets are traded on Binance using available Binance USDC. Balances on Kraken or
-Arbitrum count toward the portfolio, but a leg that needs them is reported as sitting
-on that venue rather than traded.
-
-Sells execute before buys to free up USDC. Trade routing prefers direct pairs and falls back to routing through USDC.
+- Longs in BTC, ETH, SOL and HYPE are bought on spot (UBTC, UETH and USOL are Unit-bridged tokens).
+  Every other coin has no spot book there, or one too thin to trade, and is held as a 1x cross perp
+  long, which pays funding. Oil (`WTI OIL`, `BRENT OIL`) is a perp too, on trade.xyz.
+- Holdings are the spot tokens plus the long perps, valued at Hyperliquid mids. A long perp's
+  notional comes out of the USDC, so the coins and USDC add up to the equity.
+- Each rebalance places every sell and cover first, then the buys and opens, scaled down together
+  to the free USDC. What the USDC could not carry is reported.
+- A signal token outside the static list is tracked when Hyperliquid lists a perp for it. Any other
+  is reported, and its weight stays in USDC.
 
 Trades below the minimum are skipped as dust. The minimum is the larger of `MIN_TRADE_USD`
-(default $1) and the exchange's own per-symbol NOTIONAL filter read from ccxt market metadata —
-Binance rejects undersized orders with `-1013`, and a flat local floor can't predict that
-(ETH/USDC sits near $5). Assets without an exchange pair are flagged and skipped.
+(default $1) and Hyperliquid's own, read from ccxt market metadata ($10). Only an order that closes a
+whole perp may be smaller.
 
-### Manual-only assets
+### The Hyperliquid account
 
-`MANUAL_ASSETS` (default `PAXG`) lists assets the portfolio tracks but no execution venue trades.
-PAXG balances are read from Kraken, yet Binance rejects PAXG orders with
-`-2010 "not permitted for this account"`, and the bot has no Kraken execution path — `krakenex` is
-read-only. Their legs are reported as `✋ MANUAL` with the amount to trade by hand (PAXG on Kraken).
-The sells funding them still run, so the USDC is waiting on Binance to be moved across.
+Use an API wallet, not the main key: create one at app.hyperliquid.xyz → More → API, approve it
+for the main account, and set `HYPERLIQUID_PRIVATE_KEY` to its key. It can trade but not withdraw.
+`HYPERLIQUID_ACCOUNT_ADDRESS` is the main account it trades for — the address you deposited to, not
+the API wallet's own address.
+
+The account must be in Unified mode (Hyperliquid → Settings), where spot and perps share one USDC
+balance. In any other mode the rebalance trades nothing and says so: an API wallet cannot move USDC
+between the two. Portfolio margin is refused outright.
 
 ## Signal Polling
 
@@ -255,51 +249,22 @@ counts as a failed scrape (alerted on the third in a row) and shows in `/fetch_s
 The 95–105% total check uses the gross total (longs + shorts), so a short's weight is never spread
 across the longs.
 
-With `SHORTS_ENABLED` off, that USDC just sits wherever it is. With it on, every rebalance (manual or
+With `SHORTS_ENABLED` off, that USDC just sits in the account. With it on, every rebalance (manual or
 after a new signal) brings the shorts on Hyperliquid perps to the latest stored signal:
 
 - Each short is sized as its % of the whole portfolio (less the rebalance reserve), at the
   Hyperliquid mid. Only the difference from the open position is traded, as a market order capped
   1% through the mid. A coin the signal no longer shorts is covered in full with a reduce-only buy.
-- The USDC target that holds the shorts' weight is their margin, so that USDC has to be on
-  Hyperliquid. The bot never moves funds between venues: deposit it yourself. Shorts the free
-  margin cannot carry are scaled down together, and the rest is reported with where the USDC sits.
+- The USDC target that holds the shorts' weight is their margin. Shorts the free margin cannot carry
+  are scaled down together, and the rest is reported.
 - Positions are cross margin at `SHORT_LEVERAGE` (default 1x, where a coin has to roughly double
-  before the account is at risk). Hyperliquid's account value, unrealized PnL included, counts as
-  USDC in the portfolio total. A failed Hyperliquid read marks the snapshot partial and blocks the
-  rebalance, like any other venue.
+  before the account is at risk). Their unrealized PnL counts as USDC in the portfolio total.
 - Coins Hyperliquid lists per thousand units (SHIB as kSHIB) are found automatically. A coin with
   no perp is skipped and its weight stays in USDC.
 - Oil (`WTI OIL`, `BRENT OIL`) trades on trade.xyz, an exchange that runs on Hyperliquid and is
   margined from the same USDC, which needs a Unified account.
 - A new signal that only changes its shorts still triggers the auto-rebalance.
 - Covers go first, so the margin they release can back the opens.
-- A long perp is never covered as a short. With the book on Hyperliquid it is one of the bot's
-  longs; otherwise it was opened by hand and is left alone.
+- A long perp is never covered as a short: it is one of the bot's longs.
 - If the latest signal can't be read or Hyperliquid can't be reached, the positions are left as
   they are.
-
-Use an API wallet, not the main key: create one at app.hyperliquid.xyz → More → API, approve it
-for the main account, and set `HYPERLIQUID_PRIVATE_KEY` to its key. It can trade but not withdraw.
-`HYPERLIQUID_ACCOUNT_ADDRESS` is the main account it trades for — the address you deposited to, not
-the API wallet's own address.
-
-### The book on Hyperliquid
-
-`EXECUTION_VENUE=hyperliquid` moves the whole book there. Binance, Kraken and Arbitrum are no longer
-read or traded, and their credentials can be dropped; only the Hyperliquid account counts, so move
-everything before switching or the rest drops out of the total. Set `SHORTS_ENABLED=true` as well to
-trade the shorts.
-
-- Longs in BTC, ETH, SOL and HYPE are bought on spot (UBTC, UETH and USOL are Unit-bridged tokens).
-  Every other coin has no spot book there, or one too thin to trade, and is held as a 1x cross perp
-  long, which pays funding. PAXG is a perp too, so it is no longer manual-only, and so is oil
-  (`WTI OIL`, `BRENT OIL`), on trade.xyz.
-- Holdings are the spot tokens plus the long perps, valued at Hyperliquid mids; CoinGecko is not
-  used. A long perp's notional comes out of the USDC, so the coins and USDC add up to the equity.
-- Each rebalance places every sell and cover first, then the buys and opens, scaled down together
-  to the free USDC.
-- A signal token outside the static list is tracked when Hyperliquid lists a perp for it.
-- The account must be in Unified mode (Hyperliquid → Settings), where spot and perps share one USDC
-  balance. In any other mode the rebalance trades nothing and says so: an API wallet cannot move
-  USDC between the two. Portfolio margin is refused outright.

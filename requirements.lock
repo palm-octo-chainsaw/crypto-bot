@@ -12,7 +12,6 @@ aiohttp==3.14.3
     # via
     #   aiohttp-fast-zlib
     #   ccxt
-    #   python-binance
     #   web3
 aiohttp-fast-zlib==0.3.0
     # via ccxt
@@ -54,8 +53,6 @@ cryptography==50.0.0
     # via ccxt
 cytoolz==1.1.0
     # via eth-utils
-dateparser==1.4.2
-    # via python-binance
 eth-abi==6.0.0
     # via
     #   eth-account
@@ -116,8 +113,6 @@ idna==3.18
     #   httpx
     #   requests
     #   yarl
-krakenex==2.2.2
-    # via -r requirements.txt
 multidict==6.7.1
     # via
     #   aiohttp
@@ -148,7 +143,6 @@ pycryptodome==3.23.0
     # via
     #   eth-hash
     #   eth-keyfile
-    #   python-binance
 pydantic==2.13.4
     # via
     #   eth-account
@@ -160,37 +154,23 @@ pyee==13.0.1
     # via playwright
 pyotp==2.10.0
     # via -r requirements.txt
-python-binance==1.0.29
-    # via -r requirements.txt
-python-dateutil==2.9.0.post0
-    # via dateparser
 python-dotenv==1.1.0
     # via -r requirements.txt
 python-telegram-bot[job-queue]==22.0
     # via -r requirements.txt
-pytz==2026.3.post1
-    # via dateparser
 pyunormalize==17.0.0
     # via web3
 regex==2026.7.19
-    # via
-    #   dateparser
-    #   parsimonious
+    # via parsimonious
 requests==2.32.3
     # via
     #   -r requirements.txt
     #   ccxt
-    #   krakenex
-    #   python-binance
     #   web3
 rlp==5.0.0
     # via
     #   eth-account
     #   eth-rlp
-six==1.17.0
-    # via
-    #   python-binance
-    #   python-dateutil
 toolz==1.1.0
     # via cytoolz
 types-requests==2.33.0.20260712
@@ -207,9 +187,7 @@ typing-extensions==4.16.0
 typing-inspection==0.4.4
     # via pydantic
 tzlocal==5.4.4
-    # via
-    #   apscheduler
-    #   dateparser
+    # via apscheduler
 urllib3==2.7.0
     # via
     #   ccxt
@@ -220,9 +198,7 @@ uvloop==0.22.1
 web3==7.11.0
     # via -r requirements.txt
 websockets==15.0.1
-    # via
-    #   python-binance
-    #   web3
+    # via web3
 yarl==1.24.5
     # via
     #   aiohttp

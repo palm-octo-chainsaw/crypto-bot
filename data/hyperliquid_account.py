@@ -8,8 +8,7 @@ perp equity twice. In the older modes spot and perps are separate balances, and
 only the perp side can margin a perp. Portfolio margin borrows against spot
 coins, which neither formula covers, so it is refused.
 
-With the whole book on Hyperliquid, the account's spot tokens and long perps are
-its coins as well (see holdings).
+The account's spot tokens and long perps are its coins (see holdings).
 """
 
 UNIFIED = "unifiedAccount"

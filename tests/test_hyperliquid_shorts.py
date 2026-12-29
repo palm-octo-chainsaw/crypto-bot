@@ -247,8 +247,6 @@ def shorts_portfolio(monkeypatch):
     monkeypatch.setattr(constants, "SHORTS_ENABLED", True)
     monkeypatch.setattr(pf, "HYPERLIQUID_ACCOUNT_ADDRESS", "0xabc")
     monkeypatch.setattr(pf, "HYPERLIQUID_PRIVATE_KEY", "0xkey")
-    monkeypatch.setattr(pf, "BINANCE_API_KEY", "key")
-    monkeypatch.setattr(pf, "BINANCE_API_SECRET", "secret")
     monkeypatch.setattr(pf, "get_latest_signal_id", lambda: 1)
     monkeypatch.setattr(pf, "get_latest_allocations", lambda: {"USDC": 90.0, "SOL": -10.0})
     recorded = []
@@ -257,9 +255,8 @@ def shorts_portfolio(monkeypatch):
     p = pf.Portfolio.__new__(pf.Portfolio)
     p.holdings = {"USDC": 10_000.0}
     p.targets = {"USDC": 100.0}
-    p.venues = {"binance": {"USDC": 9_000.0}, "hyperliquid": {"USDC": 1_000.0}}
     p.balance = MagicMock()
-    p.balance.degraded = set()
+    p.balance.degraded = False
     p.recorded = recorded
     monkeypatch.setattr(p, "update_portfolio", lambda: None)
     monkeypatch.setattr(p, "fetch_live_data", lambda: ({"USDC": 1.0}, {"USDC": 10_000.0}, 10_000.0))
@@ -282,12 +279,12 @@ def test_rebalance_trades_shorts_with_no_spot_legs(shorts_portfolio, monkeypatch
     assert row["usd_value"] == pytest.approx(1_000.0)
 
 
-def test_unfunded_shorts_name_where_the_usdc_sits(shorts_portfolio, monkeypatch):
+def test_unfunded_shorts_ask_for_a_deposit(shorts_portfolio, monkeypatch):
     monkeypatch.setattr(pf, "create_hyperliquid", lambda *a: FakePerpExchange(free_usdc=0.0))
 
     out = shorts_portfolio.execute_rebalance(dry_run=False)
 
-    assert "🚧 Shorts — not all opened, Hyperliquid is $1000.00 USDC short (its USDC sits on binance)" in out
+    assert "🚧 Shorts — not all opened, Hyperliquid is $1000.00 USDC short (deposit USDC there)" in out
     assert shorts_portfolio.recorded == []
 
 
@@ -354,13 +351,11 @@ class FakeResponse:
         return self._payload
 
 
-def _hl_balance(monkeypatch, address="0xabc", fail=False, mode="unifiedAccount"):
+def _hl_balance(monkeypatch, address="0xabc", mode="unifiedAccount"):
     import data.balance as balance_module
     monkeypatch.setattr(balance_module, "HYPERLIQUID_ACCOUNT_ADDRESS", address)
 
     def post(url, json, timeout):
-        if fail:
-            raise RuntimeError("down")
         return FakeResponse({
             "userAbstraction": mode,
             "clearinghouseState": {"marginSummary": {"accountValue": "1200.5"}, "withdrawable": "0.0"},
@@ -368,27 +363,26 @@ def _hl_balance(monkeypatch, address="0xabc", fail=False, mode="unifiedAccount")
                                                     {"coin": "HYPE", "total": "3.0", "hold": "0.0"}]},
         }[json["type"]])
     monkeypatch.setattr(balance_module.requests, "post", post)
-    b = Balance.__new__(Balance)
-    b._degraded = set()
-    return b
+    return Balance()
 
 
 def test_unified_account_usdc_is_the_spot_balance_alone(monkeypatch):
     """Its spot USDC already holds the perp equity; adding the perp side counts it twice."""
     b = _hl_balance(monkeypatch)
-    assert b._hyperliquid_usdc() == pytest.approx(1250.5)
-    assert b.degraded == set()
+    held = b.holdings({})
+    assert (held["USDC"], held["HYPE"]) == (pytest.approx(1250.5), 3.0)
+    assert not b.degraded
 
 
 def test_separate_balances_add_perp_equity_to_spot_usdc(monkeypatch):
     b = _hl_balance(monkeypatch, mode="disabled")
-    assert b._hyperliquid_usdc() == pytest.approx(2451.0)
+    assert b.holdings({})["USDC"] == pytest.approx(2451.0)
 
 
 def test_portfolio_margin_is_refused(monkeypatch):
     b = _hl_balance(monkeypatch, mode="portfolioMargin")
-    assert b._hyperliquid_usdc() == 0.0
-    assert b.degraded == {"hyperliquid"}
+    assert b.holdings({})["USDC"] == 0.0
+    assert b.degraded
 
 
 def test_free_margin_by_account_mode():
@@ -399,16 +393,10 @@ def test_free_margin_by_account_mode():
     assert free_margin("default", perp, spot) == pytest.approx(40.0)
 
 
-def test_hyperliquid_read_failure_marks_the_venue_degraded(monkeypatch):
-    b = _hl_balance(monkeypatch, fail=True)
-    assert b._hyperliquid_usdc() == 0.0
-    assert b.degraded == {"hyperliquid"}
-
-
 def test_hyperliquid_without_an_address_is_degraded(monkeypatch):
     b = _hl_balance(monkeypatch, address="")
-    assert b._hyperliquid_usdc() == 0.0
-    assert b.degraded == {"hyperliquid"}
+    assert b.holdings({})["USDC"] == 0.0
+    assert b.degraded
 
 
 # --- signal polling --------------------------------------------------------
@@ -543,14 +531,16 @@ def test_perp_lines_report_an_unreachable_hyperliquid(shorts_portfolio, monkeypa
     assert shorts_portfolio.perp_lines() == ["⚠️ Could not read Hyperliquid perps. Check logs for details."]
 
 
-def test_perp_lines_are_empty_when_no_perps_are_traded(shorts_portfolio, monkeypatch):
-    monkeypatch.setattr(constants, "SHORTS_ENABLED", False)
-    monkeypatch.setattr(constants, "EXECUTION_VENUE", "binance")
-    connect = MagicMock()
-    monkeypatch.setattr(pf, "create_hyperliquid", connect)
+def test_perp_lines_are_empty_when_none_are_open(shorts_portfolio, monkeypatch):
+    monkeypatch.setattr(pf, "create_hyperliquid", lambda *a: FakePerpExchange())
 
     assert shorts_portfolio.perp_lines() == []
-    connect.assert_not_called()
+
+
+def test_perp_lines_say_when_the_credentials_are_missing(shorts_portfolio, monkeypatch):
+    monkeypatch.setattr(pf, "HYPERLIQUID_PRIVATE_KEY", "")
+
+    assert shorts_portfolio.perp_lines() == ["⚠️ Hyperliquid credentials not set — perps not shown."]
 
 
 # --- oil -------------------------------------------------------------------
