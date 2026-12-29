@@ -254,7 +254,7 @@ async def test_poll_signal_rebalances_a_short_signal_on_long_targets_only(
     monkeypatch.setattr(ch, "get_latest_message_timestamp", lambda: "2026-11-05 10:00")
     recorded = {}
     monkeypatch.setattr(ch, "record_signal",
-                        lambda allocs, message_timestamp=None: recorded.update(allocs=allocs))
+                        lambda allocs, message_timestamp=None, pending=False: recorded.update(allocs=allocs))
 
     await ch.poll_signal(fake_context)
 

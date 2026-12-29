@@ -48,7 +48,7 @@ def new_signal(monkeypatch):
     monkeypatch.setattr(ch, "scrape_signal", _scraper_returning(allocations, "2026-04-30 10:00"))
     monkeypatch.setattr(ch, "get_latest_allocations", lambda: {"BTC": 50.0, "USDC": 50.0})
     monkeypatch.setattr(ch, "get_latest_message_timestamp", lambda: "2026-04-29 10:00")
-    monkeypatch.setattr(ch, "record_signal", lambda allocs, message_timestamp=None: 1)
+    monkeypatch.setattr(ch, "record_signal", lambda allocs, message_timestamp=None, pending=False: 1)
     monkeypatch.setattr(ch, "_apply_allocations", lambda allocs: None)
     return allocations
 
@@ -165,7 +165,7 @@ async def test_fetch_signal_applies_new_signal(monkeypatch, fake_context, stub_p
     monkeypatch.setattr(ch, "_apply_allocations", lambda allocs: applied.update(allocs=allocs))
     recorded = {}
     monkeypatch.setattr(ch, "record_signal",
-                        lambda allocs, message_timestamp=None: recorded.update(ts=message_timestamp))
+                        lambda allocs, message_timestamp=None, pending=False: recorded.update(ts=message_timestamp))
     update = _make_update()
 
     await ch.fetch_signal(update, fake_context)
@@ -277,7 +277,7 @@ async def test_poll_signal_reports_failed_rebalance(
 
     await ch.poll_signal(fake_context)
 
-    assert ch._last_poll_status == "rebalance failed"
+    assert "not traded yet" in ch._last_poll_status
     assert "Auto-rebalance failed" in fake_context.bot.sent[-1]
 
 

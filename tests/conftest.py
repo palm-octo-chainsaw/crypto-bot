@@ -102,6 +102,7 @@ def fake_update():
 def reset_command_handler_state(monkeypatch):
     """Reset module-level state in utils.command_handlers before each test."""
     import constants
+    import portfolio
     from utils import command_handlers as ch
 
     monkeypatch.setattr(ch, "_credentials_invalid", False)
@@ -113,6 +114,11 @@ def reset_command_handler_state(monkeypatch):
     monkeypatch.setattr(ch, "_last_poll_status", "")
     monkeypatch.setattr(ch, "CHAT_ID", "123")
     monkeypatch.setattr(ch, "_discord_status", "not yet posted")
+    monkeypatch.setattr(ch, "_untraded_alerted", False)
+    # The pending mark lives in the database, which only the tests that ask for one have.
+    monkeypatch.setattr(ch, "signal_is_pending", lambda: False)
+    monkeypatch.setattr(ch, "mark_signal_traded", lambda: None)
+    monkeypatch.setattr(portfolio, "mark_signal_traded", lambda: None)
     # .env may hold a real webhook; no test should ever post to it.
     monkeypatch.setattr(constants, "DISCORD_WEBHOOK_URL", "")
 

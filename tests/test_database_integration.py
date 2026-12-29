@@ -49,6 +49,31 @@ def test_record_signal_returns_id(db):
     assert db.get_latest_message_timestamp() == "2026-06-26 00:12"
 
 
+def test_a_pending_signal_stays_pending_until_it_is_traded(db):
+    assert not db.signal_is_pending(), "no signal at all"
+    db.record_signal({"BTC": 100.0}, pending=True)
+    assert db.signal_is_pending()
+
+    db.mark_signal_traded()
+    assert not db.signal_is_pending()
+
+
+def test_only_the_newest_signal_can_be_pending(db):
+    db.record_signal({"BTC": 100.0}, pending=True)
+    db.record_signal({"ETH": 100.0})
+    assert not db.signal_is_pending()
+
+
+def test_signals_stored_before_the_pending_mark_are_settled(db):
+    db.record_signal({"BTC": 100.0}, pending=True)
+    with db.get_connection() as conn:
+        conn.execute("ALTER TABLE signals DROP COLUMN pending")
+
+    db.init_db()
+
+    assert not db.signal_is_pending()
+
+
 def test_record_signal_keeps_shorts_signed_and_totals_gross(db):
     sid = db.record_signal({"BTC": 90.0, "SOL": -10.0})
     with db.get_connection() as conn:

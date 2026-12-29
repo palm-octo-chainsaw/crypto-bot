@@ -2,7 +2,9 @@ from utils.helpers import load_json, setup_logging, split_shorts
 from data.prices import fetch_prices
 from data.fx import money, rate_now
 from data.trading import create_hyperliquid
-from data.database import Fee, record_snapshot, record_trade, get_latest_signal_id, get_latest_allocations
+from data.database import (
+    Fee, record_snapshot, record_trade, get_latest_signal_id, get_latest_allocations, mark_signal_traded,
+)
 from data.hyperliquid_account import UNIFIED, UnsupportedAccountMode, perp_coin
 from data.hyperliquid_book import OIL_NAMES, account_state, execute_legs, mid_price, open_perps, perp_symbol
 from data.longs import plan_longs
@@ -38,6 +40,12 @@ def _trade_status(trade: dict) -> str:
     if trade.get("dry_run"):
         return "dry_run"
     return "filled"
+
+
+def _went_through(trades: list) -> bool:
+    """Whether a rebalance did its work, which it did not when all it placed was refused."""
+    statuses = {_trade_status(t) for t in trades}
+    return "filled" in statuses or "error" not in statuses
 
 
 def _side_label(trade: dict) -> str:
@@ -138,7 +146,7 @@ class Portfolio:
 
     def evaluate_symbol(self, values: dict, total_value: float) -> None:
         for symbol, value in values.items():
-            current_pct = (value / total_value) * 100
+            current_pct = value / total_value * 100 if total_value else 0.0
             target_pct = float(self.targets[symbol])
             diff = current_pct - target_pct
             arrow = "🔺" if diff > 0 else "🔻"
@@ -277,6 +285,8 @@ class Portfolio:
         if degraded:
             logger.error("Balances degraded — recording snapshot as partial")
             self.summary.add_summary("\n⚠️ Partial snapshot — Hyperliquid balance fetch failed")
+            # What was not read cannot be called within the threshold.
+            self.send_rebalance = True
 
         # Recorded either way: a partial row keeps the audit trail without ever
         # being read back as a baseline (see data.database._clean_snapshot).
@@ -376,6 +386,8 @@ class Portfolio:
         sells, buys, skipped = self._plan_trades(rebalance, prices)
         untracked = self._untracked_notice()
         traded, notice = self._execute_hyperliquid(sells, buys, prices, total_value, dry_run)
+        if not dry_run and not notice and _went_through(traded):
+            mark_signal_traded()
         shorts_acted = any(_trade_status(t) != "dust" for t in traded)
         results = skipped + traded
         notices = [n for n in (untracked, notice) if n]

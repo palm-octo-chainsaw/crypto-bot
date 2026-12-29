@@ -22,6 +22,7 @@ from data import fx
 from data.database import (
     DisplayRate, record_signal, get_latest_message_timestamp, get_latest_allocations,
     get_recent_trades, get_snapshot_at_or_before, get_earliest_snapshot,
+    mark_signal_traded, signal_is_pending,
 )
 
 logger = logging.getLogger(__name__)
@@ -35,6 +36,7 @@ LIVE_REBALANCE_ERROR_REPLY = ("⚠️ Live rebalance failed partway — some tra
                               "have executed. Check the exchange before retrying.")
 FETCH_SIGNAL_ERROR_REPLY = "⚠️ Error fetching signal."
 AUTO_REBALANCE_ERROR_REPLY = "⚠️ Auto-rebalance failed."
+UNTRADED_SIGNAL_NOTE = "\n\n🔁 Every signal check tries again until it works."
 
 # Telegram rejects messages over 4096 characters; leave room for the headline.
 ERROR_DETAIL_MAX_CHARS = 3500
@@ -791,6 +793,8 @@ RATE_LIMIT_COOLDOWN = timedelta(minutes=40)
 _scrape_failure_count = 0
 _rate_limit_until: datetime | None = None
 _credentials_invalid: bool = False
+# Whether the chat already knows that the pending signal could not be traded.
+_untraded_alerted: bool = False
 
 
 def _cooldown_remaining(now: datetime) -> timedelta | None:
@@ -839,7 +843,7 @@ async def _clear_scrape_failures(context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def poll_signal(context: ContextTypes.DEFAULT_TYPE) -> None:
     """Scheduled job: check TRW for a new signal; if found, update targets and live-rebalance."""
-    global _scrape_failure_count, _last_poll_time, _last_poll_status, _poll_success_count, _poll_failure_count, _rate_limit_until, _credentials_invalid
+    global _scrape_failure_count, _last_poll_time, _last_poll_status, _poll_success_count, _poll_failure_count, _rate_limit_until, _credentials_invalid, _untraded_alerted
 
     _last_poll_time = datetime.now(timezone.utc)
 
@@ -914,50 +918,63 @@ async def poll_signal(context: ContextTypes.DEFAULT_TYPE) -> None:
         _last_poll_status = "no allocations parsed"
         return
 
+    # A signal that an earlier poll could not trade is still owed, whatever this one shows.
+    owed = signal_is_pending()
     skip_status = _poll_skip_status(allocations, signal_time)
-    if skip_status:
+    if skip_status and not owed:
         _last_poll_status = skip_status
         return
 
-    logger.info("poll_signal: new signal detected (timestamp %s), applying and rebalancing", signal_time)
-    shorts_changed = _shorts_changed(allocations)
-    record_signal(allocations, message_timestamp=signal_time)
-    _apply_allocations(allocations)
-    _last_poll_status = "new signal detected"
-    _announce_signal_to_discord(context.bot, allocations, signal_time)
-
-    await _send_with_retry(
-        context.bot.send_message,
-        chat_id=CHAT_ID,
-        text=f"🆕 *New RSPS Signal detected*\n\n{_format_signal_message(allocations, signal_time)}",
-        parse_mode="Markdown",
-    )
-
-    check_summary = portfolio.listener()
-    if not portfolio.send_rebalance and not shorts_changed:
-        _last_poll_status = "new signal applied (within drift threshold)"
+    # The drift check sees neither a change of shorts nor what was left undone.
+    must_trade = owed or _shorts_changed(allocations)
+    if skip_status:
+        logger.info("poll_signal: trying again to trade the signal of %s", signal_time)
+        _last_poll_status = "pending signal traded"
+    else:
+        logger.info("poll_signal: new signal detected (timestamp %s), applying and rebalancing", signal_time)
+        record_signal(allocations, message_timestamp=signal_time, pending=True)
+        _apply_allocations(allocations)
+        _last_poll_status = "new signal detected"
+        _untraded_alerted = False
+        _announce_signal_to_discord(context.bot, allocations, signal_time)
         await _send_with_retry(
             context.bot.send_message,
             chat_id=CHAT_ID,
-            text=f"✅ Allocations within 3% drift — skipping rebalance.\n\n{check_summary}",
+            text=f"🆕 *New RSPS Signal detected*\n\n{_format_signal_message(allocations, signal_time)}",
             parse_mode="Markdown",
         )
-        return
 
+    await _trade_pending_signal(context, must_trade)
+
+
+async def _trade_pending_signal(context: ContextTypes.DEFAULT_TYPE, must_trade: bool) -> None:
+    """Bring the book to the newest signal and report it.
+
+    Until that works the signal stays pending and every poll tries it again. Only the
+    first failure goes to the chat.
+    """
+    global _last_poll_status, _untraded_alerted
+
+    parse_mode = "Markdown"
     try:
-        result = portfolio.execute_rebalance(dry_run=False)
+        check_summary = portfolio.listener()
+        if portfolio.send_rebalance or must_trade:
+            text = format_message(portfolio.execute_rebalance(dry_run=False))
+        else:
+            mark_signal_traded()
+            _last_poll_status = "new signal applied (within drift threshold)"
+            text = f"✅ Allocations within 3% drift — skipping rebalance.\n\n{check_summary}"
+        pending = signal_is_pending()
     except Exception as error:
         logger.exception("poll_signal rebalance failed: %s", error)
-        _last_poll_status = "rebalance failed"
-        await _send_with_retry(
-            context.bot.send_message,
-            chat_id=CHAT_ID,
-            text=format_error_reply(AUTO_REBALANCE_ERROR_REPLY, error),
-            parse_mode="HTML",
-        )
-        return
+        text, parse_mode = format_error_reply(AUTO_REBALANCE_ERROR_REPLY, error), "HTML"
+        pending = True
 
-    await _send_with_retry(
-        context.bot.send_message,
-        chat_id=CHAT_ID, text=format_message(result), parse_mode="Markdown",
-    )
+    if pending:
+        _last_poll_status = "signal not traded yet, trying again at every poll"
+        if _untraded_alerted:
+            logger.warning("poll_signal: the signal is still not traded")
+            return
+        text += UNTRADED_SIGNAL_NOTE
+    await _send_with_retry(context.bot.send_message, chat_id=CHAT_ID, text=text, parse_mode=parse_mode)
+    _untraded_alerted = pending

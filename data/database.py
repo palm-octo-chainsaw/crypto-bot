@@ -40,7 +40,8 @@ def _create_schema(conn: psycopg.Connection) -> None:
             timestamp TIMESTAMPTZ NOT NULL,
             allocations TEXT NOT NULL,
             total_pct DOUBLE PRECISION NOT NULL,
-            message_timestamp TEXT
+            message_timestamp TEXT,
+            pending BOOLEAN NOT NULL DEFAULT FALSE
         );
 
         CREATE TABLE IF NOT EXISTS snapshots (
@@ -93,6 +94,8 @@ def _add_missing_columns(conn: psycopg.Connection) -> None:
         ("trades", "fee_currency", "TEXT"),
         ("trades", "fee_rate", DOUBLE_PRECISION),
         ("signals", "message_timestamp", "TEXT"),
+        # The poller still has to trade it (see mark_signal_traded).
+        ("signals", "pending", "BOOLEAN NOT NULL DEFAULT FALSE"),
         ("snapshots", "partial", "BOOLEAN NOT NULL DEFAULT FALSE"),
         # The display currency and its USD rate when the row was written, so a past
         # amount is shown at its own day's rate. NULL when no rate could be had.
@@ -169,19 +172,35 @@ def _retype_timestamps(conn: psycopg.Connection) -> None:
         )
 
 
-def record_signal(allocations: dict, message_timestamp: str | None = None) -> int:
-    """Store a signal's signed allocations (a short is negative)."""
+def record_signal(allocations: dict, message_timestamp: str | None = None, pending: bool = False) -> int:
+    """Store a signal's signed allocations (a short is negative).
+
+    `pending` marks one that still has to be traded, until mark_signal_traded().
+    """
     # Gross, so a short adds to the book's size rather than cancelling a long.
     total_pct = sum(abs(pct) for pct in allocations.values())
     with get_connection() as conn:
         signal_id = conn.execute(
-            """INSERT INTO signals (timestamp, allocations, total_pct, message_timestamp)
-               VALUES (%s, %s, %s, %s) RETURNING id""",
-            (datetime.now(timezone.utc), json.dumps(allocations), total_pct, message_timestamp),
+            """INSERT INTO signals (timestamp, allocations, total_pct, message_timestamp, pending)
+               VALUES (%s, %s, %s, %s, %s) RETURNING id""",
+            (datetime.now(timezone.utc), json.dumps(allocations), total_pct, message_timestamp, pending),
         ).fetchone()[0]
     logger.info("Recorded signal id=%d with %d assets totaling %.1f%% (msg_time=%s)",
                 signal_id, len(allocations), total_pct, message_timestamp)
     return signal_id
+
+
+def signal_is_pending() -> bool:
+    """Whether the newest signal still has to be traded."""
+    with get_connection() as conn:
+        row = conn.execute("SELECT pending FROM signals ORDER BY id DESC LIMIT 1").fetchone()
+    return bool(row and row[0])
+
+
+def mark_signal_traded() -> None:
+    """Note that the book follows the newest signal, which also settles any before it."""
+    with get_connection() as conn:
+        conn.execute("UPDATE signals SET pending = FALSE WHERE pending")
 
 
 def _is_collapse(total_value_usd: float, now: datetime, previous: dict | None) -> bool:
