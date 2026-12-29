@@ -94,8 +94,7 @@ class Portfolio:
         self.summary: Summary = Summary()
         self.balance: Balance = Balance()
         self.targets: dict = load_json("config/targets.json")
-        self.balance.track_symbols(self.targets)
-        self.holdings: dict = self.balance.holdings()
+        self.holdings: dict = self.balance.holdings(self.targets)
         self.send_rebalance: bool = False
 
     def get_targets(self) -> dict:
@@ -127,8 +126,7 @@ class Portfolio:
     def update_portfolio(self) -> None:
         # Every target key counts, including 0%: a token the latest signal dropped is
         # still held until the rebalance sells it.
-        self.balance.track_symbols(self.targets)
-        self.holdings = self.balance.holdings()
+        self.holdings = self.balance.holdings(self.targets)
         logger.debug("Portfolio updated: %s", self.holdings)
 
     def fetch_live_data(self) -> tuple[dict, dict, float]:

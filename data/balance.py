@@ -156,21 +156,26 @@ class Balance:
             return {}
         return self._hyperliquid_info("clearinghouseState", dex=OIL_EXCHANGE)
 
-    def holdings(self) -> dict[str, float]:
-        """The account as {symbol: amount}: every tracked symbol, held or not."""
+    def holdings(self, symbols) -> dict[str, float]:
+        """The account as {symbol: amount}: every tracked symbol, held or not.
+
+        `symbols` are tracked too, where Hyperliquid lists them. That is checked here,
+        after the reset, so that a failed check is still in `degraded` for the caller.
+        """
         self._degraded = False
-        symbols = (*self.TRACKED_SYMBOLS, *sorted(self._extra_symbols))
+        self.track_symbols(symbols)
+        tracked = (*self.TRACKED_SYMBOLS, *sorted(self._extra_symbols))
         if not HYPERLIQUID_ACCOUNT_ADDRESS:
             logger.warning("HYPERLIQUID_ACCOUNT_ADDRESS not set; Hyperliquid balances will be 0.")
             self._degraded = True
-            return dict.fromkeys(symbols, 0.0)
+            return dict.fromkeys(tracked, 0.0)
         try:
             held = hyperliquid_account.holdings(*self._hyperliquid_state(), self._oil_state())
         except Exception:
             logger.exception("Error fetching balances from Hyperliquid")
             self._degraded = True
-            return dict.fromkeys(symbols, 0.0)
-        ignored = sorted(set(held) - set(symbols))
+            return dict.fromkeys(tracked, 0.0)
+        ignored = sorted(set(held) - set(tracked))
         if ignored:
             logger.warning("Ignoring untracked Hyperliquid holdings: %s", ", ".join(ignored))
-        return {symbol: held.get(symbol, 0.0) for symbol in symbols}
+        return {symbol: held.get(symbol, 0.0) for symbol in tracked}

@@ -369,19 +369,19 @@ def _hl_balance(monkeypatch, address="0xabc", mode="unifiedAccount"):
 def test_unified_account_usdc_is_the_spot_balance_alone(monkeypatch):
     """Its spot USDC already holds the perp equity; adding the perp side counts it twice."""
     b = _hl_balance(monkeypatch)
-    held = b.holdings()
+    held = b.holdings({})
     assert (held["USDC"], held["HYPE"]) == (pytest.approx(1250.5), 3.0)
     assert not b.degraded
 
 
 def test_separate_balances_add_perp_equity_to_spot_usdc(monkeypatch):
     b = _hl_balance(monkeypatch, mode="disabled")
-    assert b.holdings()["USDC"] == pytest.approx(2451.0)
+    assert b.holdings({})["USDC"] == pytest.approx(2451.0)
 
 
 def test_portfolio_margin_is_refused(monkeypatch):
     b = _hl_balance(monkeypatch, mode="portfolioMargin")
-    assert b.holdings()["USDC"] == 0.0
+    assert b.holdings({})["USDC"] == 0.0
     assert b.degraded
 
 
@@ -395,7 +395,7 @@ def test_free_margin_by_account_mode():
 
 def test_hyperliquid_without_an_address_is_degraded(monkeypatch):
     b = _hl_balance(monkeypatch, address="")
-    assert b.holdings()["USDC"] == 0.0
+    assert b.holdings({})["USDC"] == 0.0
     assert b.degraded
 
 

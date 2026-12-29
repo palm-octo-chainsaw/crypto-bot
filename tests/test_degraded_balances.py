@@ -68,6 +68,19 @@ def test_rebalance_refuses_to_trade_on_degraded_balances():
     assert "refusing to trade" in p.execute_rebalance(dry_run=False)
 
 
+def test_rebalance_refuses_to_trade_when_a_listing_check_failed(monkeypatch):
+    """The account was read, but a coin it may hold is missing from the total."""
+    monkeypatch.setattr(balance_module, "HYPERLIQUID_ACCOUNT_ADDRESS", "0xabc")
+    monkeypatch.setattr(balance_module, "hyperliquid_lists", lambda symbol: None)
+    monkeypatch.setattr(Balance, "_hyperliquid_state", lambda self: ("unifiedAccount", {}, {}))
+    p = pf.Portfolio.__new__(pf.Portfolio)
+    p.balance = Balance()
+    p.targets = dict.fromkeys(Balance.TRACKED_SYMBOLS, 0.0) | {"XMR": 20.0, "USDC": 80.0}
+    p.fetch_live_data = lambda: pytest.fail("must not price a portfolio it cannot read")
+
+    assert "refusing to trade" in p.execute_rebalance(dry_run=False)
+
+
 def test_rebalance_proceeds_when_balances_were_read(monkeypatch):
     """The guard must not block the normal path."""
     monkeypatch.setattr(pf, "REBALANCE_RESERVE_PCT", 0.0)
@@ -96,8 +109,8 @@ def test_degraded_clears_once_hyperliquid_answers_again(monkeypatch):
     monkeypatch.setattr(Balance, "_hyperliquid_state", state)
     balance = Balance()
 
-    balance.holdings()
+    balance.holdings({})
     assert balance.degraded is True
 
-    balance.holdings()
+    balance.holdings({})
     assert balance.degraded is False

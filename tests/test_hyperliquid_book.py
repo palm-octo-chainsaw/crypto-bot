@@ -306,10 +306,10 @@ def test_holdings_name_every_tracked_symbol_held_or_not(monkeypatch):
         "spotClearinghouseState": {"balances": [{"coin": "USDC", "total": "500.0", "hold": "20.0"},
                                                 {"coin": "UBTC", "total": "0.002", "hold": "0.0"}]},
     }[json["type"]]))
+    monkeypatch.setattr(balance_module, "hyperliquid_lists", lambda symbol: True)
     b = Balance()
-    b._extra_symbols = frozenset({"XMR"})
 
-    held = b.holdings()
+    held = b.holdings({"XMR"})
 
     assert (held["BTC"], held["SUI"], held["USDC"], held["XMR"]) == (0.002, 10.0, 480.0, 0.0)
     assert list(held) == [*Balance.TRACKED_SYMBOLS, "XMR"]
@@ -324,7 +324,7 @@ def test_a_failed_read_is_degraded_not_empty(monkeypatch):
     monkeypatch.setattr(balance_module.requests, "post", down)
     b = Balance()
 
-    assert b.holdings() == dict.fromkeys(Balance.TRACKED_SYMBOLS, 0.0)
+    assert b.holdings({}) == dict.fromkeys(Balance.TRACKED_SYMBOLS, 0.0)
     assert b.degraded is True
 
 
@@ -489,10 +489,9 @@ def test_oil_positions_are_read_only_while_oil_is_tracked(monkeypatch, tracked, 
         oil = {"position": {"coin": "xyz:CL", "szi": "2.5", "positionValue": "200.0"}}
         return FakeResponse({"assetPositions": [oil] if json.get("dex") else []})
     monkeypatch.setattr(balance_module.requests, "post", post)
-    b = Balance()
-    b._extra_symbols = frozenset(tracked)
+    monkeypatch.setattr(balance_module, "hyperliquid_lists", lambda symbol: True)
 
-    held = b.holdings()
+    held = Balance().holdings(tracked)
 
     assert exchanges == asked
     assert (held.get("WTI OIL"), held["USDC"]) == (wti, usdc)

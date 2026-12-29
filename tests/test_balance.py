@@ -9,42 +9,42 @@ ADDRESS = "0x0000000000000000000000000000000000000001"
 
 # --- symbols a signal adds -------------------------------------------------
 
-def test_a_signal_token_is_tracked_once_hyperliquid_lists_it(monkeypatch):
-    """XMR is in no static list; once Hyperliquid confirms a perp on it, it is read and totalled."""
-    asked = []
-    monkeypatch.setattr(balance_module, "hyperliquid_lists",
-                        lambda symbol: asked.append(symbol) or symbol == "XMR")
+@pytest.fixture
+def xmr_account(monkeypatch):
+    """An account holding 3 XMR, which is in no static list."""
     monkeypatch.setattr(balance_module, "HYPERLIQUID_ACCOUNT_ADDRESS", "0xabc")
     monkeypatch.setattr(Balance, "_hyperliquid_state", lambda self: ("unifiedAccount", {"assetPositions": [
         {"position": {"coin": "XMR", "szi": "3.0", "positionValue": "900.0"}}]}, {}))
-    balance = Balance()
+    return Balance()
 
-    balance.track_symbols({"XMR": 20.0, "FOMC": 3.0, "BTC": 50.0, "USDC": 27.0})
-    held = balance.holdings()
+
+def test_a_signal_token_is_tracked_once_hyperliquid_lists_it(monkeypatch, xmr_account):
+    asked = []
+    monkeypatch.setattr(balance_module, "hyperliquid_lists",
+                        lambda symbol: asked.append(symbol) or symbol == "XMR")
+
+    held = xmr_account.holdings({"XMR": 20.0, "FOMC": 3.0, "BTC": 50.0, "USDC": 27.0})
 
     assert asked == ["FOMC", "XMR"], "static symbols are never checked"
     assert held["XMR"] == pytest.approx(3.0)
     assert "FOMC" not in held, "an unlisted token is left to the untracked-target notice"
     assert list(held) == [*Balance.TRACKED_SYMBOLS, "XMR"]
 
-    balance.track_symbols({"XMR": 0.0, "FOMC": 3.0})
+    assert "XMR" in xmr_account.holdings({"XMR": 0.0, "FOMC": 3.0}), "a 0% target is still held until sold"
     assert asked == ["FOMC", "XMR"], "listings are cached"
-    assert "XMR" in balance.holdings(), "a 0% target is still held until sold"
 
 
-def test_a_failed_listing_check_is_degraded_and_retried(monkeypatch):
+def test_a_failed_listing_check_is_degraded_and_retried(monkeypatch, xmr_account):
     """Dropping a held token on a network blip would size every other leg against a
     smaller portfolio, so the read is flagged incomplete instead."""
     answers = iter([None, True])
     monkeypatch.setattr(balance_module, "hyperliquid_lists", lambda symbol: next(answers))
-    balance = Balance()
 
-    balance.track_symbols({"XMR": 20.0})
-    assert balance.degraded
-    assert balance._extra_symbols == set()
+    assert "XMR" not in xmr_account.holdings({"XMR": 20.0})
+    assert xmr_account.degraded
 
-    balance.track_symbols({"XMR": 20.0})
-    assert balance._extra_symbols == {"XMR"}
+    assert xmr_account.holdings({"XMR": 20.0})["XMR"] == pytest.approx(3.0)
+    assert not xmr_account.degraded
 
 
 # --- leverage tokens on Arbitrum -------------------------------------------
