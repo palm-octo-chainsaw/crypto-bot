@@ -1,5 +1,4 @@
 """The book on Hyperliquid: longs on spot or a 1x perp, how it is read, priced and traded."""
-import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -15,6 +14,7 @@ from data.balance import Balance
 from data.hyperliquid_account import holdings
 from data.hyperliquid_book import execute_legs
 from data.longs import plan_longs, route
+from tests.fake_account import account_answer
 
 
 WTI = "XYZ-CL/USDC:USDC"
@@ -43,18 +43,8 @@ class FakeHyperliquid:
         self.orders = []
         self.leverage = []
 
-    def fetch_positions(self, symbols=None):
-        """Like Hyperliquid, leaves oil's positions out unless asked for them by name."""
-        return [p for p in self.positions if (p["symbol"] in symbols if symbols else p["symbol"] != WTI)]
-
     def public_post_info(self, request):
-        balances = [{"coin": "USDC", "total": str(self.free_usdc + 500.0), "hold": "500.0"}]
-        balances += [{"coin": token, "total": str(total), "hold": "0.0"} for token, total in self.spot.items()]
-        return {
-            "userAbstraction": json.dumps(self.mode),  # ccxt returns a bare string as raw JSON
-            "clearinghouseState": {"withdrawable": "0.0"},
-            "spotClearinghouseState": {"balances": balances},
-        }[request["type"]]
+        return account_answer(request, self, tokens=self.spot, mode=self.mode)
 
     def amount_to_precision(self, symbol, amount):
         return f"{float(amount):.6f}"
@@ -303,7 +293,7 @@ def test_holdings_name_every_tracked_symbol_held_or_not(monkeypatch):
     monkeypatch.setattr(balance_module.requests, "post", lambda url, json, timeout: FakeResponse({
         "userAbstraction": "unifiedAccount",
         "clearinghouseState": {"assetPositions": [
-            {"position": {"coin": "SUI", "szi": "10.0", "positionValue": "20.0"}}]},
+            {"position": {"coin": "SUI", "szi": "10.0", "positionValue": "20.0", "marginUsed": "20.0"}}]},
         "spotClearinghouseState": {"balances": [{"coin": "USDC", "total": "500.0", "hold": "20.0"},
                                                 {"coin": "UBTC", "total": "0.002", "hold": "0.0"}]},
     }[json["type"]]))
@@ -363,6 +353,24 @@ def test_markets_are_kept_for_an_hour_and_prices_are_not(monkeypatch):
     now += 1
     p._hyperliquid()
     assert len(loads) == 2
+
+
+def test_perps_missing_from_the_second_read_stop_the_rebalance(hl_portfolio, monkeypatch):
+    """The account is read again to plan the orders, and a short missing there would be opened twice."""
+    ex = FakeHyperliquid(positions=[_position("SOL/USDC:USDC", "short", 10.0)])
+    complete = ex.public_post_info
+
+    def without_perps(request):
+        answer = complete(request)
+        return {**answer, "assetPositions": []} if request["type"] == "clearinghouseState" else answer
+    monkeypatch.setattr(ex, "public_post_info", without_perps)
+    monkeypatch.setattr("data.hyperliquid_account.time.sleep", lambda seconds: None)
+    monkeypatch.setattr(pf, "create_hyperliquid", lambda *a: ex)
+
+    out = hl_portfolio.execute_rebalance(dry_run=False)
+
+    assert ex.orders == []
+    assert "Failed to reach Hyperliquid" in out
 
 
 # --- portfolio wiring ------------------------------------------------------
@@ -498,11 +506,11 @@ def test_holdings_count_an_oil_long_and_nothing_else_on_its_exchange():
     assert holdings("unifiedAccount", {}, spot, oil) == pytest.approx({"WTI OIL": 2.5, "USDC": 800.0})
 
 
-@pytest.mark.parametrize("tracked, asked, wti, usdc", [
-    ({"WTI OIL"}, [None, "xyz"], 2.5, 300.0),
-    (set(), [None], None, 500.0),  # an outage there cannot stop a book without oil
+@pytest.mark.parametrize("tracked, hold, asked, wti, usdc", [
+    ({"WTI OIL"}, 200.0, [None, "xyz"], 2.5, 300.0),
+    (set(), 0.0, [None], None, 500.0),  # an outage there cannot stop a book without oil
 ])
-def test_oil_positions_are_read_only_while_oil_is_tracked(monkeypatch, tracked, asked, wti, usdc):
+def test_oil_positions_are_read_only_while_oil_is_tracked(monkeypatch, tracked, hold, asked, wti, usdc):
     monkeypatch.setattr(balance_module, "HYPERLIQUID_ACCOUNT_ADDRESS", "0xabc")
     exchanges = []
 
@@ -510,10 +518,10 @@ def test_oil_positions_are_read_only_while_oil_is_tracked(monkeypatch, tracked, 
         if json["type"] != "clearinghouseState":
             return FakeResponse({
                 "userAbstraction": "unifiedAccount",
-                "spotClearinghouseState": {"balances": [{"coin": "USDC", "total": "500.0", "hold": "200.0"}]},
+                "spotClearinghouseState": {"balances": [{"coin": "USDC", "total": "500.0", "hold": str(hold)}]},
             }[json["type"]])
         exchanges.append(json.get("dex"))
-        oil = {"position": {"coin": "xyz:CL", "szi": "2.5", "positionValue": "200.0"}}
+        oil = {"position": {"coin": "xyz:CL", "szi": "2.5", "positionValue": "200.0", "marginUsed": "200.0"}}
         return FakeResponse({"assetPositions": [oil] if json.get("dex") else []})
     monkeypatch.setattr(balance_module.requests, "post", post)
     monkeypatch.setattr(balance_module, "hyperliquid_lists", lambda symbol: True)

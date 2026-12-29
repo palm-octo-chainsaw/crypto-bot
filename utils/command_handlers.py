@@ -880,6 +880,7 @@ def _take_in(allocations: dict, signal_time: str | None) -> tuple[str | None, bo
     # A changed signal is traded however small the change: a whole position can be smaller
     # than the drift threshold, which only decides on a signal that repeats the last one.
     must_trade = owed or not _allocations_match(allocations, get_latest_allocations())
+    portfolio.unfinished = False  # which was about the signal before
     record_signal(allocations, message_timestamp=signal_time, pending=True)
     _apply_allocations(allocations)
     return None, must_trade
@@ -949,7 +950,7 @@ async def poll_signal(context: ContextTypes.DEFAULT_TYPE) -> None:
             f"🆕 *New RSPS Signal detected*\n\n{_format_signal_message(allocations, signal_time)}",
         )
 
-    await _trade_pending_signal(context, must_trade)
+    await _trade_pending_signal(context, must_trade, again=bool(skip_status))
 
 
 def _still_pending() -> bool:
@@ -962,38 +963,44 @@ def _still_pending() -> bool:
         return True
 
 
-def _follow_signal(must_trade: bool) -> tuple[str, bool]:
-    """Bring the book to the targets. Returns what to say, and whether the signal is still pending."""
+def _follow_signal(must_trade: bool, again: bool) -> tuple[str, bool, bool]:
+    """Bring the book to the targets.
+
+    Returns what to say, whether the signal is still pending, and whether anything was traded.
+    """
     global _last_poll_status
+    portfolio.placed = False
     check_summary = portfolio.listener()
-    if portfolio.send_rebalance or must_trade:
+    if again and portfolio.unfinished:
+        text = format_message(portfolio.finish_rebalance())
+    elif portfolio.send_rebalance or must_trade:
         text = format_message(portfolio.execute_rebalance(dry_run=False))
     else:
         mark_signal_traded()
         _last_poll_status = "new signal applied (within drift threshold)"
         text = f"✅ Allocations within 3% drift — skipping rebalance.\n\n{check_summary}"
-    return text, _still_pending()
+    return text, _still_pending(), portfolio.placed
 
 
-async def _trade_pending_signal(context: ContextTypes.DEFAULT_TYPE, must_trade: bool) -> None:
+async def _trade_pending_signal(context: ContextTypes.DEFAULT_TYPE, must_trade: bool, again: bool = False) -> None:
     """Bring the book to the newest signal and report it.
 
-    Until that works the signal stays pending and every poll tries it again. Only the
-    first failure goes to the chat.
+    Until that works in full the signal stays pending and every poll tries it `again`. The
+    chat hears of the first failure, and after that only when something was traded.
     """
     global _last_poll_status, _untraded_alerted
 
     parse_mode = "Markdown"
     try:
-        text, pending = await _on_account(_follow_signal, must_trade)
+        text, pending, placed = await _on_account(_follow_signal, must_trade, again)
     except Exception as error:
         logger.exception("poll_signal rebalance failed: %s", error)
         text, parse_mode = format_error_reply(AUTO_REBALANCE_ERROR_REPLY, error), "HTML"
-        pending = True
+        pending, placed = True, False
 
     if pending:
-        _last_poll_status = "signal not traded yet, trying again at every poll"
-        if _untraded_alerted:
+        _last_poll_status = "signal not fully traded yet, trying again at every poll"
+        if _untraded_alerted and not placed:
             logger.warning("poll_signal: the signal is still not traded")
             return
         text += UNTRADED_SIGNAL_NOTE

@@ -148,7 +148,9 @@ from an empty account. `Balance.degraded` records that, and three things follow 
   reported +442,768%.)
 
 A missing `HYPERLIQUID_ACCOUNT_ADDRESS` counts as degraded too: nothing was read, which is not the
-same as nothing held. So do open positions without any USDC behind them.
+same as nothing held. So does an answer that leaves out part of the account: Hyperliquid holds back
+the margin of every perp, so USDC on hold without a position to explain it, or a position without any
+USDC, is read again and then refused.
 
 As a backstop for failures that report a plausible-looking total, one below `SNAPSHOT_GATE_MIN_RATIO`
 of the last clean snapshot is recorded as partial and not traded on. The gate disarms once that
@@ -218,7 +220,7 @@ The bot polls TRW for new RSPS signals every 15 minutes. Each signal is stored w
 
 When a new signal is detected, targets are updated. One that changes any weight, long or short, is traded however small the change; orders below the minimum are still skipped as dust. One that only repeats the last signal is traded if an asset has drifted more than 3% from its target.
 
-A signal that could not be traded, because balances or prices could not be read or every order was refused, stays pending. Each poll tries it again until it works, also after a restart. The chat is told about the first failure and about the trades once they go out.
+A signal that could not be traded, because balances or prices could not be read or an order failed, stays pending. Each poll tries it again until it works, also after a restart. When only some orders failed or were filled in part, just those are tried again. The chat is told about the first failure and about every trade that goes out.
 
 Three failed checks in a row, whether TRW or the database fails, are reported in the chat. A message that Telegram can't take waits in memory and is sent, marked as late, once it can.
 

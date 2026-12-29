@@ -31,6 +31,9 @@ REBALANCE_THRESHOLD_PCT = 3.0
 SUMMARY_MIN_PCT = 0.05
 # USDC missing by less than a cent is rounding, not a shortfall to report.
 MIN_SHORTFALL_USD = 0.01
+# How far a coin may be off its target, as a share of that, when a rebalance is finished
+# later. What was filled the first time has only drifted since, and is left alone.
+FINISH_TOLERANCE = 0.1
 # How long to use a loaded market list. Loading it takes seven seconds, and apart from the
 # prices, which are read again every time, it hardly ever changes.
 MARKETS_TTL_SECONDS = 3600
@@ -58,10 +61,9 @@ def _trade_status(trade: dict) -> str:
     return "filled"
 
 
-def _went_through(trades: list) -> bool:
-    """Whether a rebalance did its work, which it did not when all it placed was refused."""
-    statuses = {_trade_status(t) for t in trades}
-    return "filled" in statuses or "error" not in statuses
+def _complete(trades: list) -> bool:
+    """Whether a rebalance did all it set out to: no order failed, and none was cut short."""
+    return not any(t.get("wanted") or _trade_status(t) == "error" for t in trades)
 
 
 def _side_label(trade: dict) -> str:
@@ -91,6 +93,8 @@ def _format_trade_line(trade: dict) -> str:
         return f"❌ {side} {symbol}: trade failed (see logs)"
     if status == "dry_run":
         return f"📋 {side} {qty} {symbol}"
+    if trade.get("wanted"):
+        return f"🟡 {side} {qty} of `{trade['wanted']}` {symbol} — partly filled, id: {trade.get('id', '?')}"
     return f"✅ {side} {qty} {symbol} — id: {trade.get('id', '?')}"
 
 
@@ -116,6 +120,9 @@ def _unattempted_legs(legs, reason: str) -> list:
 class Portfolio:
     _exchange = None
     _markets_loaded_at = 0.0
+    # Of the last live rebalance: whether it filled any order, and whether it left some undone.
+    placed = False
+    unfinished = False
 
     def __init__(self):
         self.summary: Summary = Summary()
@@ -448,7 +455,7 @@ class Portfolio:
             # Rebalancing on that trades the rest of the book toward a portfolio
             # that does not exist.
             logger.error("Refusing to rebalance: balances degraded")
-            return "⚠️ Hyperliquid balance fetch failed — refusing to trade on incomplete holdings."
+            return f"⚠️ {self.balance.problem} — refusing to trade on incomplete holdings."
 
         missing = sorted(set(self.holdings) - set(self.targets))
         if missing:
@@ -474,7 +481,16 @@ class Portfolio:
             logger.exception("Could not compare the total with the last snapshot: %s", err)
             return False
 
-    def execute_rebalance(self, dry_run: bool = True) -> str:
+    def finish_rebalance(self) -> str:
+        """Trade what the last live rebalance left undone, and nothing else."""
+        return self.execute_rebalance(dry_run=False, tolerance=FINISH_TOLERANCE)
+
+    def execute_rebalance(self, dry_run: bool = True, tolerance: float = 0.0) -> str:
+        """Bring the account to the targets and the latest signal's shorts, and say what was done.
+
+        A coin off its target by no more than `tolerance`, as a share of that, is left as it is.
+        """
+        self.placed = False
         refusal = self._refusal()
         if refusal:
             return refusal
@@ -483,16 +499,21 @@ class Portfolio:
         if self._implausible(total_value):
             logger.error("Refusing to rebalance: a total of $%.2f is implausible", total_value)
             return IMPLAUSIBLE_TOTAL_REPLY
-        rebalance = self._compute_rebalance(prices, values, total_value)
+        rebalance = {
+            symbol: amount for symbol, amount in self._compute_rebalance(prices, values, total_value).items()
+            if abs(amount) * prices[symbol] >= tolerance * self.targets[symbol] / 100 * total_value}
 
         sells, buys, skipped = self._plan_trades(rebalance, prices)
         untracked = self._untracked_notice()
-        traded, notice = self._execute_hyperliquid(sells, buys, prices, total_value, dry_run)
+        traded, notice = self._execute_hyperliquid(sells, buys, prices, total_value, dry_run, tolerance)
         shorts_acted = any(_trade_status(t) != "dust" for t in traded)
         results = skipped + traded
         unsaved = None
         if not dry_run:
-            unsaved = self._save_rebalance(results, prices, settled=not notice and _went_through(traded))
+            settled = not notice and _complete(traded)
+            self.placed = any(_trade_status(t) == "filled" for t in traded)
+            self.unfinished = not settled and (self.placed or self.unfinished)
+            unsaved = self._save_rebalance(results, prices, settled)
         notices = [n for n in (untracked, notice, unsaved) if n]
 
         if not sells and not buys and not shorts_acted and not notice:
@@ -509,7 +530,7 @@ class Portfolio:
         return "\n".join(lines)
 
     def _execute_hyperliquid(self, sells: dict, buys: dict, prices: dict, total_value: float,
-                             dry_run: bool) -> tuple[list, str | None]:
+                             dry_run: bool, tolerance: float = 0.0) -> tuple[list, str | None]:
         """Trade Hyperliquid toward the longs given and the latest signal's shorts.
 
         Returns (results, notice). Every failure before an order goes out leaves the
@@ -523,7 +544,7 @@ class Portfolio:
         try:
             exchange = self._hyperliquid()
             exits, entries, results = self._plan_hyperliquid(exchange, sells, buys, prices,
-                                                             shorts, total_value)
+                                                             shorts, total_value, tolerance)
         except UnsupportedAccountMode as err:
             logger.error("Refusing to trade Hyperliquid: %s", err)
             return _unattempted_legs(legs, str(err)), f"⚠️ {err}. Nothing traded."
@@ -554,8 +575,8 @@ class Portfolio:
             logger.exception("Could not read the latest signal's shorts: %s", err)
             return None, "⚠️ Could not read the latest signal — shorts left as they are."
 
-    def _plan_hyperliquid(self, exchange, sells: dict, buys: dict, prices: dict,
-                          shorts: dict | None, total_value: float) -> tuple[list, list, list]:
+    def _plan_hyperliquid(self, exchange, sells: dict, buys: dict, prices: dict, shorts: dict | None,
+                          total_value: float, tolerance: float) -> tuple[list, list, list]:
         """(exits, entries, results) for the longs and, unless None, the shorts."""
         exits, entries, results = [], [], []
         if sells or buys:
@@ -569,7 +590,7 @@ class Portfolio:
             exits, entries, results = plan_longs(exchange, sells, buys, prices, closing)
         if shorts is not None:
             book_usd = total_value * (1 - REBALANCE_RESERVE_PCT / 100)
-            covers, opens, skipped = plan_shorts(exchange, shorts, book_usd)
+            covers, opens, skipped = plan_shorts(exchange, shorts, book_usd, tolerance)
             exits, entries, results = exits + covers, entries + opens, results + skipped
         return exits, entries, results
 

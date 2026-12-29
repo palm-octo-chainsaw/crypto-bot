@@ -9,14 +9,29 @@ only the perp side can margin a perp. Portfolio margin borrows against spot
 coins, which neither formula covers, so it is refused.
 
 The account's spot tokens and long perps are its coins (see holdings).
+
+It takes several requests to read, and any of them can be answered without an error
+and still leave something out. read_states() notices, since the parts have to fit.
 """
+import time
 
 UNIFIED = "unifiedAccount"
 PORTFOLIO_MARGIN = "portfolioMargin"
 
 
+# How much of the USDC may be on hold without a position to explain it. The two are read a
+# moment apart, and prices move them.
+HOLD_TOLERANCE = 0.01
+# Between two tries to read the account, for a node that is behind to catch up.
+READ_AGAIN_SECONDS = 1.0
+
+
 class UnsupportedAccountMode(Exception):
     pass
+
+
+class IncompleteAnswer(Exception):
+    """Hyperliquid answered without an error, but left out part of the account."""
 
 
 def _spot_usdc(spot_state: dict) -> tuple[float, float]:
@@ -70,6 +85,45 @@ def perp_coin(name: str) -> tuple[str, float]:
     return OIL_PERPS.get(name, name), 1.0
 
 
+def positions(*perp_states: dict) -> list[dict]:
+    """The open positions in what each exchange answered."""
+    return [asset.get("position") or {} for state in perp_states for asset in state.get("assetPositions") or []]
+
+
+def _missing(spot_state: dict, perp_states: list) -> str | None:
+    """What the answers leave out, judging by whether they fit together."""
+    usdc, hold = _spot_usdc(spot_state)
+    listed = [position for position in positions(*perp_states) if float(position.get("szi") or 0.0)]
+    if listed and usdc <= 0:
+        return "open positions but no USDC behind them"
+    # What is on hold is the margin of the positions.
+    unexplained = hold - sum(float(position.get("marginUsed") or 0.0) for position in listed)
+    if unexplained > usdc * HOLD_TOLERANCE:
+        return f"no position for {unexplained / usdc:.1%} of the USDC, which is on hold"
+    return None
+
+
+def read_states(ask, oil: bool) -> tuple[dict, dict, dict]:
+    """(perp state, spot state, perp state on oil's exchange or nothing unless `oil`).
+
+    `ask(type, **params)` puts one question to Hyperliquid. Raises IncompleteAnswer when the
+    answers leave out part of the account: traded on, it would be bought a second time.
+    """
+    both = [{}, {"dex": OIL_EXCHANGE}]
+    # The second time oil's exchange is asked in any case: a position there, opened by hand,
+    # holds USDC as well. So does an open order, and with one there is no telling.
+    for exchanges in (both if oil else both[:1], both):
+        spot_state = ask("spotClearinghouseState")
+        perp_states = [ask("clearinghouseState", **exchange) for exchange in exchanges]
+        missing = _missing(spot_state, perp_states)
+        if not missing:
+            break
+        time.sleep(READ_AGAIN_SECONDS)
+    if missing and not any(ask("openOrders", **exchange) for exchange in both):
+        raise IncompleteAnswer(f"Hyperliquid lists {missing}")
+    return perp_states[0], spot_state, perp_states[1] if oil else {}
+
+
 def holdings(mode: str, perp_state: dict, spot_state: dict, oil_state: dict) -> dict[str, float]:
     """The account as {coin: amount}: spot tokens plus long perps, the rest in USDC.
 
@@ -84,20 +138,13 @@ def holdings(mode: str, perp_state: dict, spot_state: dict, oil_state: dict) -> 
         coin = SPOT_TOKENS.get(entry.get("coin"))
         if coin:
             held[coin] = held.get(coin, 0.0) + float(entry.get("total") or 0.0)
-    positions = [asset.get("position") or {} for asset in perp_state.get("assetPositions") or []]
-    positions += [asset["position"] for asset in oil_state.get("assetPositions") or []
-                  if asset["position"]["coin"] in OIL_PERPS]
-    usdc = usdc_equity(mode, perp_state, spot_state)
-    if usdc <= 0 and any(float(position.get("szi") or 0.0) for position in positions):
-        # USDC is their margin, so an answer without any leaves out part of the account.
-        raise ValueError("Hyperliquid lists open positions but no USDC behind them")
     long_usd = 0.0
-    for position in positions:
+    for position in positions(perp_state) + [p for p in positions(oil_state) if p["coin"] in OIL_PERPS]:
         size = float(position.get("szi") or 0.0)
         if size <= 0:
             continue
         coin, units = perp_coin(position["coin"])
         held[coin] = held.get(coin, 0.0) + size * units
         long_usd += float(position["positionValue"])
-    held["USDC"] = usdc - long_usd
+    held["USDC"] = usdc_equity(mode, perp_state, spot_state) - long_usd
     return held

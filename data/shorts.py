@@ -38,10 +38,12 @@ def _short(symbol: str, side: str, contracts: float, price: float, closes: bool 
                closes=closes)
 
 
-def plan_shorts(exchange, shorts: dict[str, float], book_usd: float) -> tuple[list, list, list]:
+def plan_shorts(exchange, shorts: dict[str, float], book_usd: float,
+                tolerance: float = 0.0) -> tuple[list, list, list]:
     """Split the change from held to target shorts into (covers, opens, skipped).
 
-    `shorts` is {coin: % of the book}; `book_usd` is the book they are a share of.
+    `shorts` is {coin: % of the book}; `book_usd` is the book they are a share of. A short off
+    its target by no more than `tolerance`, as a share of that, is left as it is.
     Covers and opens are Legs; skipped are results. A coin no longer shorted is
     covered in full; any other change smaller than the venue minimum is dust.
     """
@@ -58,7 +60,7 @@ def plan_shorts(exchange, shorts: dict[str, float], book_usd: float) -> tuple[li
     held = held_shorts(exchange)
     covers, opens = [], []
     for symbol in sorted(target_usd.keys() | held.keys()):
-        change = _change(exchange, symbol, target_usd.get(symbol, 0.0), held.get(symbol, 0.0))
+        change = _change(exchange, symbol, target_usd.get(symbol, 0.0), held.get(symbol, 0.0), tolerance)
         if isinstance(change, Leg):
             (opens if change.side == "sell" else covers).append(change)
         elif change:
@@ -66,7 +68,7 @@ def plan_shorts(exchange, shorts: dict[str, float], book_usd: float) -> tuple[li
     return covers, opens, skipped
 
 
-def _change(exchange, symbol: str, target_usd: float, current: float) -> Leg | dict | None:
+def _change(exchange, symbol: str, target_usd: float, current: float, tolerance: float) -> Leg | dict | None:
     """The leg taking one short from `current` contracts to `target_usd`.
 
     A result instead when it cannot be traded, None when there is nothing to do.
@@ -78,6 +80,8 @@ def _change(exchange, symbol: str, target_usd: float, current: float) -> Leg | d
         return _short(symbol, "buy", current, price, closes=True)
     delta = target_usd / price - current
     leg = _short(symbol, "sell" if delta > 0 else "buy", abs(delta), price)
+    if leg.usd < tolerance * target_usd:
+        return None
     floor = effective_min_usd(exchange, symbol, MIN_TRADE_USD)
     if leg.usd >= floor:
         return leg

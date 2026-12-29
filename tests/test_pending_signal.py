@@ -40,7 +40,7 @@ def book(monkeypatch, stored):
         stored["pending"] = False
         return "rebalance result"
 
-    fake = MagicMock(send_rebalance=True)
+    fake = MagicMock(send_rebalance=True, placed=False, unfinished=False)
     fake.listener.return_value = "check summary"
     fake.execute_rebalance.side_effect = trade
     monkeypatch.setattr(ch, "portfolio", fake)
@@ -55,7 +55,7 @@ async def test_a_signal_is_traded_by_the_next_poll_when_the_first_cannot_read_pr
 
     book.execute_rebalance.assert_not_called()
     assert stored["pending"]
-    assert "not traded yet" in ch._last_poll_status
+    assert "not fully traded yet" in ch._last_poll_status
     announcement, alert = fake_context.bot.sent
     assert "New RSPS Signal" in announcement
     assert "Auto-rebalance failed" in alert
@@ -88,6 +88,48 @@ async def test_a_refused_rebalance_is_tried_again_but_reported_once(book, stored
     await ch.poll_signal(fake_context)
 
     assert "rebalance result" in fake_context.bot.sent[-1]
+
+
+@pytest.mark.asyncio
+async def test_what_failed_is_finished_alone_and_every_trade_is_reported(book, stored, fake_context):
+    """The first try and one more fail in part, a third trades nothing, and the fourth does the rest."""
+    def attempt(placed, pending, reply):
+        def trade(**kwargs):
+            book.placed, book.unfinished, stored["pending"] = placed, pending, pending
+            return reply
+        return trade
+    book.execute_rebalance.side_effect = attempt(True, True, "BTC filled, ETH and SOL failed")
+    tries = iter([attempt(False, True, "ETH and SOL failed"), attempt(True, True, "ETH filled, SOL failed"),
+                  attempt(True, False, "SOL filled")])
+    book.finish_rebalance.side_effect = lambda: next(tries)()
+    statuses = []
+    for _ in range(5):
+        await ch.poll_signal(fake_context)
+        statuses.append(ch._last_poll_status)
+
+    book.execute_rebalance.assert_called_once_with(dry_run=False)
+    assert book.finish_rebalance.call_count == 3
+    _, first, second, last = fake_context.bot.sent
+    assert "ETH and SOL failed" in first
+    assert "tries again" in first
+    assert "ETH filled, SOL failed" in second
+    assert "tries again" in second
+    assert "SOL filled" in last
+    assert "tries again" not in last
+    assert statuses[:4] == ["signal not fully traded yet, trying again at every poll"] * 3 + ["pending signal traded"]
+    assert "unchanged" in statuses[4]
+
+
+@pytest.mark.asyncio
+async def test_a_new_signal_is_traded_in_full_though_the_last_was_never_finished(book, stored, fake_context, fake_update):
+    """Finishing leaves alone what is almost right, which a small change of the signal is, too."""
+    book.unfinished = True
+
+    await ch.fetch_signal(fake_update, fake_context)
+    await ch.poll_signal(fake_context)
+
+    book.finish_rebalance.assert_not_called()
+    book.execute_rebalance.assert_called_once_with(dry_run=False)
 
 
 @pytest.mark.asyncio
@@ -202,7 +244,8 @@ FAILED = {"symbol": "ETH/USDC", "side": "buy", "amount": 1.0, "error": "rejected
 @pytest.mark.parametrize("trades, notice, settles", [
     ([], None, True),
     ([FILLED], None, True),
-    ([FILLED, FAILED], None, True),
+    ([FILLED, FAILED], None, False),
+    ([{**FILLED, "wanted": 2.0}], None, False),
     ([FAILED], None, False),
     ([FAILED], "⚠️ Failed to reach Hyperliquid", False),
     ([FILLED], "⚠️ Could not read the latest signal", False),

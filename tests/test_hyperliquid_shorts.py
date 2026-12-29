@@ -1,5 +1,4 @@
 """Signal shorts traded as Hyperliquid perps: sizing, ordering, margin and reporting."""
-import json
 from unittest.mock import MagicMock
 
 import pytest
@@ -12,6 +11,7 @@ import portfolio as pf
 from data.balance import Balance
 from data.hyperliquid_book import execute_legs, perp_symbol
 from data.shorts import plan_shorts
+from tests.fake_account import account_answer
 
 
 def _market(mid, min_cost=10.0):
@@ -31,21 +31,10 @@ class FakePerpExchange:
         self.leverage = []
         self.trades = []
 
-    def fetch_positions(self, symbols=None):
-        """Like Hyperliquid, leaves trade.xyz's positions out unless asked for them by name."""
-        return [p for p in self.positions
-                if (p["symbol"] in symbols if symbols else not p["symbol"].startswith("XYZ-"))]
-
     walletAddress = "0xabc"
 
     def public_post_info(self, request):
-        """A unified account: spot USDC is the whole balance, `hold` what perps tie up."""
-        return {
-            "userAbstraction": json.dumps("unifiedAccount"),  # ccxt returns a bare string as raw JSON
-            "clearinghouseState": {"withdrawable": "0.0"},
-            "spotClearinghouseState": {"balances": [
-                {"coin": "USDC", "total": str(self.free_usdc + 500.0), "hold": "500.0"}]},
-        }[request["type"]]
+        return account_answer(request, self)
 
     def amount_to_precision(self, symbol, amount):
         return f"{float(amount):.4f}"
@@ -357,7 +346,9 @@ def _hl_balance(monkeypatch, address="0xabc", mode="unifiedAccount"):
     def post(url, json, timeout):
         return FakeResponse({
             "userAbstraction": mode,
-            "clearinghouseState": {"marginSummary": {"accountValue": "1200.5"}, "withdrawable": "0.0"},
+            "clearinghouseState": {
+                "marginSummary": {"accountValue": "1200.5"}, "withdrawable": "0.0",
+                "assetPositions": [{"position": {"coin": "SOL", "szi": "-12.0", "marginUsed": "1200.5"}}]},
             "spotClearinghouseState": {"balances": [{"coin": "USDC", "total": "1250.5", "hold": "1200.5"},
                                                     {"coin": "HYPE", "total": "3.0", "hold": "0.0"}]},
         }[json["type"]])
