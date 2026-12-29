@@ -11,7 +11,6 @@ A Telegram bot for tracking a crypto portfolio on Hyperliquid, executing rebalan
 - **Shutdown notifications** — sends a Telegram message when the bot stops
 - **Dry-run mode** — preview trades before executing anything real
 - **Dust filtering** — skips trades below a configurable USD minimum to avoid exchange errors
-- **Leverage token tracking** — monitors ERC-20 leverage tokens on Arbitrum
 - **Telegram interface** — all commands available via bot
 
 ## Supported Assets
@@ -23,8 +22,6 @@ A Telegram bot for tracking a crypto portfolio on Hyperliquid, executing rebalan
 | WTI OIL, BRENT OIL | 1x perp on trade.xyz |
 | Any other coin a signal names | 1x perp, when Hyperliquid lists one |
 | USDC | Spot balance, which also margins the perps |
-
-**Leverage tokens** (Arbitrum): `BTCBULL2X`, `BTCBULL4X`, `ETHBULL4X`. Only `/leverage` shows them; they are not part of the portfolio.
 
 ## Setup
 
@@ -50,9 +47,6 @@ ALLOWED_USER_IDS=123456789
 # Hyperliquid — see "The Hyperliquid account" below
 HYPERLIQUID_ACCOUNT_ADDRESS=your_hyperliquid_main_address
 HYPERLIQUID_PRIVATE_KEY=your_hyperliquid_api_wallet_private_key
-
-# EVM wallet (optional) — the leverage tokens /leverage shows
-META_MASK=your_evm_wallet_address
 
 # Currency values are shown in (optional, default EUR; /currency changes it)
 DISPLAY_CURRENCY=EUR
@@ -120,7 +114,6 @@ to for 90 days.
 |---------|-------------|
 | `/check` | Show current allocation vs targets, flag assets that need rebalancing |
 | `/balance` | Show raw balances and open perps |
-| `/leverage` | Show leverage token balances |
 | `/total` | Show total portfolio value in the display currency |
 | `/currency [CODE]` | Show the display currency, or change it (e.g. `/currency USD`) |
 | `/get_targets` | Show current target allocations |
@@ -168,7 +161,7 @@ large, cannot block the bot forever. An account that reads as empty is never tra
 run.py                          # Entry point, registers Telegram handlers
 ├── portfolio.py                # Portfolio state, rebalance logic, trade execution
 ├── data/
-│   ├── balance.py              # Hyperliquid holdings, leverage tokens on Arbitrum
+│   ├── balance.py              # Hyperliquid holdings
 │   ├── hyperliquid_account.py  # Reading the account's USDC, coins and perps
 │   ├── hyperliquid_book.py     # Placing a rebalance's orders against the free USDC
 │   ├── longs.py                # A signal's longs, on spot or a 1x perp

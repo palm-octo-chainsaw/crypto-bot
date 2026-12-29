@@ -317,26 +317,6 @@ async def test_get_spot_balance_reports_generic_error(fake_context, stub_portfol
     assert _replies(update)[0].startswith(ch.GENERIC_ERROR_REPLY)
 
 
-@pytest.mark.asyncio
-async def test_get_leverage_balance_lists_positions(fake_context, stub_portfolio):
-    stub_portfolio.balance.get_leverage_balance.return_value = {"BTC": 0.25}
-    update = _make_update()
-
-    await ch.get_leverage_balance(update, fake_context)
-
-    assert "BTC: 0.25" in _replies(update)[0]
-
-
-@pytest.mark.asyncio
-async def test_get_leverage_balance_reports_generic_error(fake_context, stub_portfolio):
-    stub_portfolio.balance.get_leverage_balance.side_effect = RuntimeError("no margin account")
-    update = _make_update()
-
-    await ch.get_leverage_balance(update, fake_context)
-
-    assert _replies(update)[0].startswith(ch.GENERIC_ERROR_REPLY)
-
-
 def test_apply_allocations_zeroes_targets_absent_from_the_signal(monkeypatch, stub_portfolio):
     stub_portfolio.targets = {"BTC": 60.0, "ETH": 40.0}
     written = {}

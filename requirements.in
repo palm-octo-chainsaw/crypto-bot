@@ -1,7 +1,6 @@
 python-telegram-bot[job-queue]==22.0
 psycopg[binary]==3.3.4
 requests==2.33.0
-web3==7.11.0
 python-dotenv==1.2.2
 ccxt==4.5.98
 playwright==1.62.0

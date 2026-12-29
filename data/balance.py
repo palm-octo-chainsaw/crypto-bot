@@ -1,8 +1,7 @@
 import logging
 import requests
-from web3 import Web3
 
-from constants import HYPERLIQUID_ACCOUNT_ADDRESS, META_MASK
+from constants import HYPERLIQUID_ACCOUNT_ADDRESS
 from data import hyperliquid_account
 from data.hyperliquid_account import OIL_EXCHANGE, OIL_PERPS
 from data.prices import hyperliquid_lists
@@ -11,46 +10,13 @@ logger = logging.getLogger(__name__)
 
 
 class Balance:
-    ARBITRUM_RPC = "https://arbitrum-one-rpc.publicnode.com"
     HYPERLIQUID_INFO_URL = "https://api.hyperliquid.xyz/info"
-
-    ERC20_ABI = [
-        {
-            "constant": True,
-            "type": "function",
-            "name": "balanceOf",
-            "inputs": [{"name": "_owner", "type": "address"}],
-            "outputs": [{"name": "balance", "type": "uint256"}],
-        },
-        {
-            "constant": True,
-            "type": "function",
-            "name": "decimals",
-            "inputs": [],
-            "outputs": [{"name": "", "type": "uint8"}],
-        },
-        {
-            "constant": True,
-            "type": "function",
-            "name": "symbol",
-            "inputs": [],
-            "outputs": [{"name": "", "type": "string"}],
-        },
-    ]
 
     # In report order; the symbols track_symbols() adds come after these.
     TRACKED_SYMBOLS = ("BTC", "PAXG", "SOL", "SUI", "USDC",
                        "ETH", "DOGE", "XRP", "LINK", "HYPE", "BNB", "NEAR")
 
-    LEVERAGE_TOKENS = {
-        "BTCBULL2X": "0xe3254397f5D9C0B69917EBb49B49e103367B406f",
-        "BTCBULL4X": "0xd49d22f2a2f05B2088fD42503409E430a8a7D827",
-        "ETHBULL4X": "0xBf4aB4224B2AC26667Cd4b8A0E5134D55cB0B293",
-    }
-
     def __init__(self):
-        self._w3: Web3 | None = None
-        self._contracts: dict = {}
         self._degraded: bool = False
         self._extra_symbols: frozenset[str] = frozenset()
         self._listed: dict[str, bool] = {}
@@ -69,20 +35,8 @@ class Balance:
         """
         return self._degraded
 
-    # web3 defaults to no request timeout, so a stalled socket blocks the caller
-    # forever. Every call here runs on the bot's single event loop: one hung read
-    # takes down command handling for the whole process.
+    # A read that hangs holds up the account thread, and with it every trade.
     HTTP_TIMEOUT_SECONDS = 10
-
-    @property
-    def w3(self) -> Web3:
-        if self._w3 is None or not self._w3.is_connected():
-            self._w3 = Web3(Web3.HTTPProvider(
-                self.ARBITRUM_RPC, request_kwargs={"timeout": self.HTTP_TIMEOUT_SECONDS}
-            ))
-            if not self._w3.is_connected():
-                logger.warning("Unable to connect to Arbitrum RPC at %s", self.ARBITRUM_RPC)
-        return self._w3
 
     def track_symbols(self, symbols) -> None:
         """Also read the account for these symbols, beyond TRACKED_SYMBOLS.
@@ -111,28 +65,6 @@ class Balance:
         if extra - self._extra_symbols:
             logger.info("Tracking beyond the static list: %s", ", ".join(sorted(extra)))
         self._extra_symbols = frozenset(extra)
-
-    def get_leverage_balance(self) -> dict:
-        return {
-            name: self._get_erc20_balance(address)
-            for name, address in self.LEVERAGE_TOKENS.items()
-        }
-
-    def _get_contract(self, token_contract: str):
-        checksum = Web3.to_checksum_address(token_contract)
-        if checksum not in self._contracts:
-            self._contracts[checksum] = self.w3.eth.contract(address=checksum, abi=self.ERC20_ABI)
-        return self._contracts[checksum]
-
-    def _get_erc20_balance(self, token_contract: str) -> float:
-        try:
-            contract = self._get_contract(token_contract)
-            balance = contract.functions.balanceOf(Web3.to_checksum_address(META_MASK)).call()
-            decimals = contract.functions.decimals().call()
-            return balance / (10 ** decimals)
-        except Exception:
-            logger.exception("Error fetching token balance for contract %s", token_contract)
-            return 0.0
 
     def _hyperliquid_info(self, request_type: str, **params) -> dict:
         response = requests.post(
