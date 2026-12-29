@@ -120,7 +120,7 @@ class Account:
             "userAbstraction": "unifiedAccount",
             "clearinghouseState": {"assetPositions": self.oil if dex else self.main},
             "spotClearinghouseState": {"balances": [
-                {"coin": "USDC", "total": str(self.usdc), "hold": str(self.hold)}] if self.usdc else []},
+                {"coin": "USDC", "total": str(self.usdc), "hold": str(self.hold)}] if self.usdc or self.hold else []},
             "openOrders": self.orders,
         }[request_type]
 
@@ -128,6 +128,7 @@ class Account:
 @pytest.mark.parametrize("listed", [
     {"main": [SUI_LONG], "usdc": 0.0},                 # no USDC behind an open position
     {"oil": [OIL_SHORT], "usdc": 0.0},
+    {"hold": 100.0, "usdc": 0.0},
     {"main": [], "oil": [], "hold": 1000.0},           # no position for the USDC on hold
     {"main": [], "oil": [OIL_SHORT], "hold": 1240.0},  # only the main exchange's are missing
     {"main": [SOL_SHORT], "oil": [], "hold": 1240.0},  # only oil's
@@ -162,6 +163,7 @@ def test_an_answer_that_fits_the_second_time_is_used(monkeypatch):
     ({"main": [SOL_SHORT], "hold": 1000.0}, False),
     ({"main": [SOL_SHORT], "hold": 1090.0}, False),              # prices moved between the two reads
     ({"main": [SOL_SHORT], "hold": 0.0}, False),                 # older account modes hold it elsewhere
+    ({"usdc": 0.0}, False),                                      # nothing there at all
     ({"oil": [OIL_SHORT], "hold": 240.0}, True),                 # opened by hand: the bot tracks no oil
     ({"hold": 500.0, "orders": [{"coin": "HYPE"}]}, True),       # an order placed by hand
 ])

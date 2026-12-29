@@ -94,8 +94,8 @@ def _missing(spot_state: dict, perp_states: list) -> str | None:
     """What the answers leave out, judging by whether they fit together."""
     usdc, hold = _spot_usdc(spot_state)
     listed = [position for position in positions(*perp_states) if float(position.get("szi") or 0.0)]
-    if listed and usdc <= 0:
-        return "open positions but no USDC behind them"
+    if usdc <= 0:
+        return "open positions or USDC on hold, but no USDC" if listed or hold > 0 else None
     # What is on hold is the margin of the positions.
     unexplained = hold - sum(float(position.get("marginUsed") or 0.0) for position in listed)
     if unexplained > usdc * HOLD_TOLERANCE:
