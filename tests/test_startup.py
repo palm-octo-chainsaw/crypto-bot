@@ -13,6 +13,7 @@ START = """
 import runpy
 import sys
 import data.database
+import utils.helpers
 from telegram.ext import Application
 
 async def initialize(self):
@@ -20,6 +21,7 @@ async def initialize(self):
     raise KeyboardInterrupt
 
 data.database.init_db = lambda: None
+utils.helpers.drop_old_logs = lambda: None  # these are the developer's
 data.database.get_setting = {"puller": sys.argv[1]}.get
 Application.initialize = initialize
 runpy.run_path("run.py", run_name="__main__")

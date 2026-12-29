@@ -108,8 +108,8 @@ ArgoCD rolls it out; CI then waits for the rollout and fails the release if the
 bot does not come up, or restarts within the next 90 seconds. Nothing runs
 `kubectl set image` any more.
 
-`scripts/migrate_sqlite_to_pg.py` is retained from the one-time SQLite →
-Postgres cutover; the procedure it belonged to is in this repo's git history.
+Every start of the bot begins a new file in `logs/`, named after the day, and deletes those not written
+to for 90 days.
 
 ## Telegram Commands
 

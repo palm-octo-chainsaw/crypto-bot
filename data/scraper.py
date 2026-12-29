@@ -67,17 +67,6 @@ KNOWN_TOKENS = {
 # capitals keeps prose ("10% of the book") out, since the line pattern ignores case.
 UNLISTED_TICKER = re.compile(r"(?=[A-Z0-9]*[A-Z])[A-Z0-9]{2,10}")
 
-class TRWRateLimitError(RuntimeError):
-    """TRW login returned a rate-limit response (e.g. 'Too many requests')."""
-
-    def __init__(self, message: str, retry_after_minutes: int | None = None):
-        super().__init__(message)
-        self.retry_after_minutes = retry_after_minutes
-
-
-class TRWInvalidCredentialsError(RuntimeError):
-    """TRW login rejected the supplied email/password."""
-
 
 class TRWLoginRequiredError(RuntimeError):
     """There is no session TRW accepts. Its login form asks to verify a human, so only

@@ -18,7 +18,7 @@ from utils.helpers import format_message, split_shorts, write_json
 from portfolio import AccountUnreadable, Portfolio, STABLE
 import constants
 from constants import CHAT_ID
-from data.scraper import fetch_signal as scrape_signal, TRWRateLimitError, TRWInvalidCredentialsError
+from data.scraper import fetch_signal as scrape_signal
 from data.prices import hyperliquid_lists
 from data import fx
 from data.database import (
@@ -166,7 +166,6 @@ def _secret_values() -> list[str]:
     values = [
         constants.HYPERLIQUID_PRIVATE_KEY,
         constants.BOT_TOKEN, constants.DATABASE_URL, constants.META_MASK,
-        constants.TRW_PASSWORD, constants.TRW_TOTP_SECRET,
         constants.DISCORD_WEBHOOK_URL,
     ]
     if constants.DATABASE_URL:
@@ -266,9 +265,13 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
     Without a registered handler PTB only logs "No error handlers are
     registered" and the sender is left staring at an unanswered command.
     """
-    logger.error("Unhandled exception while processing update: %s", context.error, exc_info=context.error)
-
     message = getattr(update, "effective_message", None)
+    if message is None and isinstance(context.error, NetworkError) and not isinstance(context.error, BadRequest):
+        # From asking Telegram for updates, which goes on by itself. In an outage that is
+        # one every few seconds, and the traceback says nothing.
+        logger.warning("Could not reach Telegram: %s", context.error)
+        return
+    logger.error("Unhandled exception while processing update: %s", context.error, exc_info=context.error)
     if message is None or isinstance(context.error, NetworkError):
         # A network error has already been through _send_with_retry — the notice
         # would fail exactly the same way.
@@ -325,7 +328,6 @@ async def post_stop(application: Application) -> None:
 
 
 async def status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    now = datetime.now(timezone.utc)
     last = _last_poll_time.strftime("%Y-%m-%d %H:%M:%S UTC") if _last_poll_time else "never"
     running = bool(_get_poll_jobs(context))
     lines = [
@@ -337,15 +339,6 @@ async def status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         f"Last result: {_last_poll_status}",
         f"Discord: {_discord_status if constants.DISCORD_WEBHOOK_URL else 'off'}",
     ]
-    if _credentials_invalid:
-        lines.append("⚠️ Paused — TRW credentials invalid (update TRW_PASSWORD and restart)")
-    remaining = _cooldown_remaining(now)
-    if remaining is not None and _rate_limit_until is not None:
-        mins = int(remaining.total_seconds() // 60)
-        lines.append(
-            f"Next poll: {_rate_limit_until:%Y-%m-%d %H:%M UTC} "
-            f"(rate-limit cooldown, {mins} min remaining)"
-        )
     lines.append(f"Successes: {_poll_success_count}")
     lines.append(f"Failures: {_poll_failure_count} (consecutive: {_scrape_failure_count})")
     await _reply(update, "\n".join(lines))
@@ -421,21 +414,14 @@ def _format_version_section(now: datetime) -> list[str]:
     ]
 
 
-def _format_poller_section(now: datetime) -> list[str]:
+def _format_poller_section() -> list[str]:
     last = _last_poll_time.strftime("%Y-%m-%d %H:%M:%S UTC") if _last_poll_time else "never"
-    lines = [
+    return [
         "📡 *Poller*",
         f"Last poll: {last}",
         f"Last result: {_last_poll_status}",
         f"Successes: {_poll_success_count}  Failures: {_poll_failure_count} (consecutive: {_scrape_failure_count})",
     ]
-    if _credentials_invalid:
-        lines.append("⚠️ Paused — TRW credentials invalid")
-    remaining = _cooldown_remaining(now)
-    if remaining is not None and _rate_limit_until is not None:
-        mins = int(remaining.total_seconds() // 60)
-        lines.append(f"Cooldown: {mins} min remaining (until {_rate_limit_until:%H:%M UTC})")
-    return lines
 
 
 def _format_signal_section() -> list[str]:
@@ -509,7 +495,7 @@ def _format_info() -> str:
     now = datetime.now(timezone.utc)
     sections = [
         _format_version_section(now),
-        _format_poller_section(now),
+        _format_poller_section(),
         _format_signal_section(),
         _format_portfolio_section(),
         _format_connectivity_section(),
@@ -846,44 +832,12 @@ def _when_traded(context: ContextTypes.DEFAULT_TYPE) -> str:
 
 
 async def fetch_signal(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    global _credentials_invalid, _untraded_alerted
-    now = datetime.now(timezone.utc)
-    if _credentials_invalid:
-        await _send_with_retry(
-            update.message.reply_text,
-            "🔐 TRW credentials are invalid — scrape paused. Update TRW_PASSWORD and restart the container."
-        )
-        return
-    remaining = _cooldown_remaining(now)
-    if remaining is not None:
-        mins = int(remaining.total_seconds() // 60)
-        await _send_with_retry(
-            update.message.reply_text,
-            f"⏳ TRW rate-limit cooldown active — {mins} min remaining. Try again later."
-        )
-        return
-
+    global _untraded_alerted
     await _send_with_retry(update.message.reply_text, "🔍 Fetching latest RSPS signal from TRW...")
 
     try:
         allocations, signal_time = await scrape_signal()
         nothing_new, owed = await _on_account(_take_in, allocations, signal_time)
-    except TRWRateLimitError as error:
-        duration = _set_rate_limit_cooldown(now, error)
-        logger.warning("fetch_signal: %s — cooling down for %s min", error, int(duration.total_seconds() // 60))
-        await _send_with_retry(
-            update.message.reply_text,
-            f"⏳ TRW rate-limited — scrape paused for {int(duration.total_seconds() // 60)} min."
-        )
-        return
-    except TRWInvalidCredentialsError as error:
-        _credentials_invalid = True
-        logger.exception("fetch_signal: %s", error)
-        await _send_with_retry(
-            update.message.reply_text,
-            "🔐 TRW rejected credentials. Scrape paused — update TRW_PASSWORD and restart the container."
-        )
-        return
     except Exception as error:
         logger.exception("Failed to fetch signal: %s", error)
         await _reply_error(update, FETCH_SIGNAL_ERROR_REPLY, error)
@@ -900,31 +854,9 @@ async def fetch_signal(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 
 SCRAPE_FAILURE_ALERT_THRESHOLD = 3
-RATE_LIMIT_COOLDOWN = timedelta(minutes=40)
 _scrape_failure_count = 0
-_rate_limit_until: datetime | None = None
-_credentials_invalid: bool = False
 # Whether the chat already knows that the pending signal could not be traded.
 _untraded_alerted: bool = False
-
-
-def _cooldown_remaining(now: datetime) -> timedelta | None:
-    if _rate_limit_until and now < _rate_limit_until:
-        return _rate_limit_until - now
-    return None
-
-
-def _set_rate_limit_cooldown(now: datetime, error: TRWRateLimitError) -> timedelta:
-    """Set _rate_limit_until to retry-after + 1 min (or default 40 min if no hint). Returns duration."""
-    global _rate_limit_until
-    default_minutes = int(RATE_LIMIT_COOLDOWN.total_seconds() // 60)
-    if error.retry_after_minutes is not None:
-        minutes = error.retry_after_minutes + 1
-    else:
-        minutes = default_minutes
-    duration = timedelta(minutes=minutes)
-    _rate_limit_until = now + duration
-    return duration
 
 
 def _why_not_new(allocations: dict, signal_time: str | None) -> str | None:
@@ -993,7 +925,7 @@ async def _clear_scrape_failures(context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def poll_signal(context: ContextTypes.DEFAULT_TYPE) -> None:
     """Scheduled job: check TRW for a new signal; if found, update targets and live-rebalance."""
-    global _last_poll_time, _last_poll_status, _poll_success_count, _poll_failure_count, _credentials_invalid, _untraded_alerted
+    global _last_poll_time, _last_poll_status, _poll_success_count, _untraded_alerted
 
     _last_poll_time = datetime.now(timezone.utc)
 
@@ -1002,41 +934,9 @@ async def poll_signal(context: ContextTypes.DEFAULT_TYPE) -> None:
         _last_poll_status = "skipped (no CHAT_ID)"
         return
 
-    if _credentials_invalid:
-        logger.info("poll_signal: credentials invalid, skipping")
-        _last_poll_status = "paused (invalid credentials)"
-        return
-
-    remaining = _cooldown_remaining(_last_poll_time)
-    if remaining is not None:
-        mins = int(remaining.total_seconds() // 60)
-        logger.info("poll_signal: in rate-limit cooldown (%d min remaining), skipping", mins)
-        _last_poll_status = f"rate-limit cooldown ({mins} min remaining)"
-        return
-
     try:
         allocations, signal_time = await scrape_signal()
         skip_status, must_trade = await _on_account(_take_in, allocations, signal_time)
-    except TRWRateLimitError as error:
-        duration = _set_rate_limit_cooldown(_last_poll_time, error)
-        _poll_failure_count += 1
-        _last_poll_status = f"rate-limited; cooldown until {_rate_limit_until:%H:%M UTC}"
-        logger.warning("poll_signal: %s — cooling down until %s", error, _rate_limit_until)
-        await _notify(
-            context.bot,
-            f"⏳ *TRW rate-limited* — pausing scrape for {int(duration.total_seconds() // 60)} min.",
-        )
-        return
-    except TRWInvalidCredentialsError as error:
-        _credentials_invalid = True
-        _poll_failure_count += 1
-        _last_poll_status = "paused (invalid credentials)"
-        logger.exception("poll_signal: %s — pausing scrape until restart", error)
-        await _notify(
-            context.bot,
-            "🔐 *TRW rejected credentials* — scrape paused.\nUpdate `TRW_PASSWORD` and restart the container.",
-        )
-        return
     except Exception as error:
         await _poll_failed(context, error)
         return

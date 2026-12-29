@@ -13,7 +13,6 @@ ALLOWED_USER_IDS = frozenset(
 DATABASE_URL = getenv("DATABASE_URL", "")
 # The EVM wallet whose leverage tokens on Arbitrum /leverage shows.
 META_MASK = getenv("META_MASK", "")
-TELEGRAM_API = f"https://api.telegram.org/bot{BOT_TOKEN}"
 MIN_TRADE_USD = float(getenv("MIN_TRADE_USD", "1.0"))
 # Currency values are shown in until /currency picks another. The bot still counts
 # in USD; only what reaches the chat is converted.
@@ -44,7 +43,4 @@ SNAPSHOT_GATE_MIN_RATIO = min(max(float(getenv("SNAPSHOT_GATE_MIN_RATIO", "0.2")
 SNAPSHOT_GATE_MAX_AGE_HOURS = float(getenv("SNAPSHOT_GATE_MAX_AGE_HOURS", "48"))
 # Optional: new signals are also posted here. Empty disables Discord.
 DISCORD_WEBHOOK_URL = getenv("DISCORD_WEBHOOK_URL", "")
-TRW_EMAIL = getenv("TRW_EMAIL")
-TRW_PASSWORD = getenv("TRW_PASSWORD")
-TRW_TOTP_SECRET = getenv("TRW_TOTP_SECRET")
 TRW_SIGNAL_URL = "https://app.jointherealworld.com/chat/01GGDHGV32QWPG7FJ3N39K4FME/01H83QAX979K9R7QTMH74ATR8C"

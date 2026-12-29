@@ -65,21 +65,6 @@ async def test_status_reports_running_puller_and_last_poll(fake_context, monkeyp
     assert "Last poll: 2026-04-30 09:15:00 UTC" in out
 
 
-@pytest.mark.asyncio
-async def test_status_shows_credentials_paused_and_cooldown(fake_context, monkeypatch):
-    monkeypatch.setattr(ch, "_credentials_invalid", True)
-    monkeypatch.setattr(ch, "_rate_limit_until",
-                        datetime.now(timezone.utc) + timedelta(minutes=25))
-    update = _make_update()
-
-    await ch.status(update, fake_context)
-
-    out = _replies(update)[0]
-    assert "credentials invalid" in out
-    assert "rate-limit cooldown" in out
-    assert "24 min remaining" in out
-
-
 def test_get_poll_jobs_without_job_queue():
     """PTB leaves job_queue None when the JobQueue extra isn't installed."""
     context = MagicMock()

@@ -4,6 +4,7 @@ from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, fil
 
 from constants import BOT_TOKEN, CHAT_ID, ALLOWED_USER_IDS
 from utils.access import build_command_filter
+from utils.helpers import drop_old_logs
 from utils.command_handlers import (
     post_init, post_stop, check, set_target,
     get_targets, get_total, currency, get_spot_balance,
@@ -18,6 +19,7 @@ from utils.command_handlers import (
 
 if __name__ == "__main__":
     from data.database import init_db
+    drop_old_logs()
     init_db()
 
     app = ApplicationBuilder().token(BOT_TOKEN).post_init(post_init).post_stop(post_stop).build()

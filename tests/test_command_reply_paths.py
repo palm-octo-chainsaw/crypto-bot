@@ -1,5 +1,4 @@
 """Tests for the handler paths that answer without touching an exchange."""
-from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -82,25 +81,6 @@ async def test_rebalance_dry_run_failure_replies_generically(monkeypatch, fake_u
     assert len(fake_update.message.replies) == 1
     assert fake_update.message.replies[0].startswith(ch.GENERIC_ERROR_REPLY)
     assert "RuntimeError: hyperliquid 503" in fake_update.message.replies[0]
-
-
-@pytest.mark.asyncio
-async def test_fetch_signal_refuses_while_credentials_are_flagged(monkeypatch, fake_update, fake_context):
-    monkeypatch.setattr(ch, "_credentials_invalid", True)
-
-    await ch.fetch_signal(fake_update, fake_context)
-
-    assert "credentials are invalid" in fake_update.message.replies[0]
-
-
-@pytest.mark.asyncio
-async def test_fetch_signal_reports_remaining_cooldown(monkeypatch, fake_update, fake_context):
-    until = datetime.now(timezone.utc) + timedelta(minutes=25)
-    monkeypatch.setattr(ch, "_rate_limit_until", until)
-
-    await ch.fetch_signal(fake_update, fake_context)
-
-    assert "cooldown active — 24 min remaining" in fake_update.message.replies[0]
 
 
 @pytest.mark.asyncio

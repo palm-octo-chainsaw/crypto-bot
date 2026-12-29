@@ -10,8 +10,8 @@ __pycache__
 *.db
 config/
 logs/
-deploy.sh
-docker-compose.yml
+tests/
+.github/
 Dockerfile
 README.md
 sonar-project.properties

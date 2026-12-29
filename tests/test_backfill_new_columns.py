@@ -1,7 +1,6 @@
 """The one-time backfill in scripts/backfill_new_columns.py, without a database."""
 from datetime import date, datetime, timezone
 
-import pytest
 
 import scripts.backfill_new_columns as bf
 
