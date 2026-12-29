@@ -1,13 +1,13 @@
 """Signal parsing, message extraction and channel/session handling in data/scraper."""
 import asyncio
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 import pytest
 from playwright.async_api import TimeoutError as PwTimeout
 
 import data.scraper as scraper
-from data.scraper import parse_signal, _normalize_timestamp
+from data.scraper import parse_signal
 
 
 # --- fakes -----------------------------------------------------------------
@@ -65,13 +65,23 @@ class FakeLocator:
 EMPTY = lambda: FakeLocator(handles=[])
 
 
-class FakeMessage:
-    """A chat message element: body span plus an optional timestamp span."""
+def _message_id(posted="2026-04-07 10:30"):
+    """A ULID posted at that UTC minute: its time in base 32, then its random part."""
+    millis = int(datetime.fromisoformat(posted).replace(tzinfo=timezone.utc).timestamp() * 1000)
+    digits = ""
+    for _ in range(10):
+        millis, digit = divmod(millis, 32)
+        digits = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"[digit] + digits
+    return digits + "RT0Z2D124V6HX490"
 
-    def __init__(self, body="", timestamp=None, body_raises=False,
+
+class FakeMessage:
+    """A chat message element: its ID and its body span."""
+
+    def __init__(self, body="", message_id=None, body_raises=False,
                  body_error="Node is not an HTMLElement"):
         self._body = body
-        self._timestamp = timestamp
+        self._message_id = message_id
         self._body_raises = body_raises
         self._body_error = body_error
 
@@ -85,14 +95,13 @@ class FakeMessage:
                 raise_handle.inner_text = boom
                 return FakeLocator(handles=[raise_handle])
             return FakeLocator(handles=[FakeHandle(text=self._body)])
-        if "opacity-50" in selector:
-            if self._timestamp is None:
-                return FakeLocator(handles=[])
-            return FakeLocator(handles=[FakeHandle(text=self._timestamp)])
         return FakeLocator(handles=[])
 
     async def inner_text(self):
         return self._body
+
+    async def get_attribute(self, name):
+        return self._message_id if name == "data-message-id" else None
 
 
 class FakeChannelPage:
@@ -111,6 +120,8 @@ class FakeChannelPage:
         self._goto_raises = goto_raises
 
     def locator(self, selector):
+        if selector == scraper.JUMP_BUTTON:
+            return self.get_by_text("See present")
         if "message" in selector:
             return FakeLocator(handles=self.messages)
         return FakeLocator(handles=[])
@@ -156,15 +167,9 @@ class FakeContext:
     def __init__(self, page, kwargs):
         self.page = page
         self.kwargs = kwargs
-        self.saved_state_to = None
 
     async def new_page(self):
         return self.page
-
-    async def storage_state(self, path=None):
-        self.saved_state_to = path
-        with open(path, "w") as file:
-            file.write("{}")
 
 
 class FakeChromium:
@@ -243,48 +248,18 @@ def test_parse_signal_reads_the_last_section_of_a_correction():
     assert parse_signal(text) == {"BTC": 60.0, "ETH": 40.0}
 
 
-# --- _normalize_timestamp --------------------------------------------------
+# --- _posted_at -------------------------------------------------------------
 
-def test_normalize_timestamp_today():
-    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    assert _normalize_timestamp("Today at 3:09 AM") == f"{today} 03:09"
-
-
-def test_normalize_timestamp_yesterday():
-    yesterday = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
-    assert _normalize_timestamp("Yesterday at 11:30 PM") == f"{yesterday} 23:30"
+def test_posted_at_reads_the_time_in_a_message_id():
+    assert scraper._posted_at("01MAZHSRJ7RT0Z2D124V6HX490") == "2026-12-29 00:04"
 
 
-def test_normalize_timestamp_keeps_unparseable_time_of_day():
-    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    assert _normalize_timestamp("Today at noon") == f"{today} noon"
-
-
-def test_normalize_timestamp_absolute_date():
-    assert _normalize_timestamp("04/07/2026") == "2026-04-07"
-
-
-def test_normalize_timestamp_passes_through_unknown_formats():
-    assert _normalize_timestamp("last week") == "last week"
+@pytest.mark.parametrize("message_id", [None, "", "12345", "81MAZHSRJ7RT0Z2D124V6HX490"])
+def test_posted_at_is_none_for_an_id_that_is_not_a_ulid(message_id):
+    assert scraper._posted_at(message_id) is None
 
 
 # --- message extraction ----------------------------------------------------
-
-@pytest.mark.asyncio
-async def test_extract_timestamp_normalizes_the_span_text():
-    element = FakeMessage(body="hi", timestamp="04/07/2026")
-    assert await scraper._extract_timestamp(element) == "2026-04-07"
-
-
-@pytest.mark.asyncio
-async def test_extract_timestamp_is_none_without_a_span():
-    assert await scraper._extract_timestamp(FakeMessage(body="hi")) is None
-
-
-@pytest.mark.asyncio
-async def test_extract_timestamp_is_none_for_a_blank_span():
-    assert await scraper._extract_timestamp(FakeMessage(body="hi", timestamp="   ")) is None
-
 
 @pytest.mark.asyncio
 async def test_message_body_text_falls_back_to_the_element():
@@ -297,7 +272,7 @@ async def test_message_body_text_falls_back_to_the_element():
 
 @pytest.mark.asyncio
 async def test_message_body_text_treats_non_html_nodes_as_empty():
-    """SVG icons match the message selector; inner_text raises on them."""
+    """inner_text raises on a node that is not HTML, such as an SVG icon."""
     assert await scraper._message_body_text(FakeMessage(body_raises=True)) == ""
 
 
@@ -312,38 +287,52 @@ async def test_message_body_text_raises_other_read_failures():
 @pytest.mark.asyncio
 async def test_extract_signal_reads_the_newest_matching_message():
     page = FakeChannelPage(messages=[
-        FakeMessage(body="RSPS Signal:\n90% BTC\n10% ETH", timestamp="04/06/2026"),
+        FakeMessage(body="RSPS Signal:\n90% BTC\n10% ETH", message_id=_message_id("2026-04-06 10:30")),
         FakeMessage(body="chatter"),
-        FakeMessage(body=SIGNAL, timestamp="04/07/2026"),
+        FakeMessage(body=SIGNAL, message_id=_message_id("2026-04-07 10:30")),
     ])
 
     allocations, signal_time = await scraper._extract_signal(page)
 
     assert allocations == {"BTC": 40.0, "ETH": 30.0, "USDC": 30.0}
-    assert signal_time == "2026-04-07"
+    assert signal_time == "2026-04-07 10:30"
 
 
 @pytest.mark.asyncio
 async def test_extract_signal_scans_the_oldest_of_the_newest_twenty():
     """The 20th-newest message is inside the scan window, not skipped at its edge."""
-    page = FakeChannelPage(messages=[FakeMessage(body=SIGNAL, timestamp="04/07/2026")]
+    page = FakeChannelPage(messages=[FakeMessage(body=SIGNAL, message_id=_message_id())]
                            + [FakeMessage(body="chatter") for _ in range(19)])
 
     _, signal_time = await scraper._extract_signal(page)
 
-    assert signal_time == "2026-04-07", "found by the message scan, not the body fallback"
+    assert signal_time == "2026-04-07 10:30"
 
 
 @pytest.mark.asyncio
-async def test_extract_signal_falls_back_to_the_page_body():
-    """When no message element matches, the raw body text still carries the signal."""
-    page = FakeChannelPage(messages=[FakeMessage(body="chatter")],
-                           body_text="header\n" + SIGNAL)
+async def test_extract_signal_ignores_signals_outside_the_messages():
+    """Notifications quote past signals; trading one would undo the latest."""
+    page = FakeChannelPage(messages=[FakeMessage(body="chatter")], body_text=SIGNAL)
 
-    allocations, signal_time = await scraper._extract_signal(page)
+    with pytest.raises(RuntimeError, match="Could not find RSPS signal"):
+        await scraper._extract_signal(page)
 
-    assert allocations == {"BTC": 40.0, "ETH": 30.0, "USDC": 30.0}
-    assert signal_time is None, "the body fallback cannot read a message timestamp"
+
+@pytest.mark.asyncio
+async def test_extract_signal_recognises_a_signal_titled_by_book():
+    """Its only "RSPS Signal" is the net one, below the two books that are traded."""
+    text = "RSPS Long Signal:\n10% BTC\nRSPS Short Signal:\nNo positions\n"
+    page = FakeChannelPage(messages=[FakeMessage(body=SIGNAL), FakeMessage(body=text)])
+
+    allocations, _ = await scraper._extract_signal(page)
+
+    assert allocations == {"BTC": 10.0, "USDC": 90.0}
+
+
+@pytest.mark.asyncio
+async def test_wait_for_channel_tolerates_a_page_that_shows_neither():
+    """What the page is showing instead is for the checks that follow to say."""
+    await scraper._wait_for_channel_or_login(FakeChannelPage())
 
 
 @pytest.mark.asyncio
@@ -426,11 +415,11 @@ async def test_handle_device_limit_tolerates_a_stuck_close_button():
 
 @pytest.mark.asyncio
 async def test_jump_to_latest_clicks_the_banner():
-    page = FakeChannelPage(texts={"Viewing older messages": 1})
+    page = FakeChannelPage(texts={"See present": 1})
 
     await scraper._jump_to_latest(page)
 
-    assert page.clicked == ["Viewing older messages"]
+    assert page.clicked == ["See present"]
 
 
 @pytest.mark.asyncio
@@ -446,8 +435,8 @@ async def test_jump_to_latest_does_nothing_without_the_banner():
 async def test_jump_to_latest_waits_for_a_banner_that_renders_late():
     """A slow load shows old history before the banner exists; waiting must still catch it."""
     page = FakeChannelPage()
-    banner = FakeHandle(text="Viewing older messages",
-                        on_click=lambda: page.clicked.append("Viewing older messages"))
+    banner = FakeHandle(text="See present",
+                        on_click=lambda: page.clicked.append("See present"))
     waits = []
 
     class LateBanner(FakeLocator):
@@ -457,12 +446,12 @@ async def test_jump_to_latest_waits_for_a_banner_that_renders_late():
     async def render_while_waiting(state=None, timeout=None):
         waits.append((state, timeout))
     banner.wait_for = render_while_waiting
-    page.get_by_text = lambda text, exact=False: LateBanner(handles=[banner])
+    page.locator = lambda selector: LateBanner(handles=[banner])
 
     await scraper._jump_to_latest(page)
 
     assert waits == [("visible", scraper.BANNER_WAIT_MS)]
-    assert page.clicked == ["Viewing older messages"]
+    assert page.clicked == ["See present"]
 
 
 # --- _open_channel ---------------------------------------------------------
@@ -483,10 +472,6 @@ async def test_open_channel_reuses_a_live_session(monkeypatch, session_dir):
     _write_session(session_dir)
     monkeypatch.setattr(scraper, "_is_logged_out", _async_returning(False))
 
-    async def no_login(page):
-        raise AssertionError("a live session must not re-login")
-    monkeypatch.setattr(scraper, "_login", no_login)
-
     page = FakeChannelPage()
     playwright = FakePlaywright(page)
 
@@ -500,8 +485,8 @@ async def test_open_channel_reuses_a_live_session(monkeypatch, session_dir):
 
 @pytest.mark.asyncio
 async def test_open_channel_renders_the_page_in_utc_and_en_us(monkeypatch, session_dir):
-    """_normalize_timestamp reads "Today" and MM/DD/YYYY as UTC en-US."""
-    monkeypatch.setattr(scraper, "_login", _async_recording([]))
+    """The page is localized, and its buttons are found by their English text."""
+    _write_session(session_dir)
 
     _, context, _ = await scraper._open_channel(FakePlaywright(FakeChannelPage()))
 
@@ -510,21 +495,25 @@ async def test_open_channel_renders_the_page_in_utc_and_en_us(monkeypatch, sessi
 
 
 @pytest.mark.asyncio
-async def test_open_channel_relogs_in_when_the_session_expired(monkeypatch, session_dir):
+async def test_open_channel_asks_for_a_login_when_the_session_expired(session_dir):
+    """The form it is sent to verifies a human, so nothing is typed into it."""
     _write_session(session_dir)
-    monkeypatch.setattr(scraper, "_is_logged_out", _async_returning(True))
-    logins = []
-    monkeypatch.setattr(scraper, "_login", _async_recording(logins))
+    playwright = FakePlaywright(FakeChannelPage(url="https://app.jointherealworld.com/login/auth"))
 
-    expired_page, fresh_page = FakeChannelPage(), FakeChannelPage()
-    playwright = FakePlaywright(expired_page, fresh_page)
+    with pytest.raises(scraper.TRWLoginRequiredError, match="expired.*scripts.trw_login"):
+        await scraper._open_channel(playwright)
 
-    browser, context, opened = await scraper._open_channel(playwright)
+    assert playwright.chromium.browsers[0].closed is True
 
-    assert playwright.chromium.browsers[0].closed is True, "expired session's browser is closed"
-    assert opened is fresh_page
-    assert len(logins) == 1
-    assert context.saved_state_to is not None, "a fresh login saves the session"
+
+@pytest.mark.asyncio
+async def test_open_channel_asks_for_a_login_when_no_session_is_saved(session_dir):
+    playwright = FakePlaywright()
+
+    with pytest.raises(scraper.TRWLoginRequiredError, match="No TRW session"):
+        await scraper._open_channel(playwright)
+
+    assert playwright.chromium.browsers == []
 
 
 @pytest.mark.asyncio
@@ -543,22 +532,9 @@ async def test_open_channel_clears_a_device_limit_on_the_saved_session(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_open_channel_clears_a_device_limit_after_a_fresh_login(monkeypatch, session_dir):
-    monkeypatch.setattr(scraper, "_login", _async_recording([]))
-    handled = []
-    monkeypatch.setattr(scraper, "_handle_device_limit", _async_dismissing(handled))
-
-    page = FakeChannelPage(texts={"Device Limit Reached": 1})
-
-    await scraper._open_channel(FakePlaywright(page))
-
-    assert len(handled) == 1
-
-
-@pytest.mark.asyncio
 async def test_open_channel_fails_when_the_device_limit_will_not_clear(monkeypatch, session_dir):
-    """A stuck modal must fail loudly, and never be saved as a reusable session."""
-    monkeypatch.setattr(scraper, "_login", _async_recording([]))
+    """Otherwise the scrape finds no messages, and its error hides why."""
+    _write_session(session_dir)
     monkeypatch.setattr(scraper, "_handle_device_limit", _async_returning(False))
     page = FakeChannelPage(texts={"Device Limit Reached": 1})
     playwright = FakePlaywright(page)
@@ -566,22 +542,8 @@ async def test_open_channel_fails_when_the_device_limit_will_not_clear(monkeypat
     with pytest.raises(RuntimeError, match="device limit"):
         await scraper._open_channel(playwright)
 
-    assert playwright.chromium.browsers[0].contexts[0].saved_state_to is None
-    assert page.screenshots == [scraper.DEBUG_SCREENSHOT]
-
-
-@pytest.mark.asyncio
-async def test_open_channel_closes_the_browser_when_login_fails(monkeypatch, session_dir):
-    """fetch_signal never receives a browser from a failed open, so it cannot close it."""
-    async def rate_limited(page):
-        raise scraper.TRWRateLimitError("TRW login rate-limited")
-    monkeypatch.setattr(scraper, "_login", rate_limited)
-    playwright = FakePlaywright(FakeChannelPage())
-
-    with pytest.raises(scraper.TRWRateLimitError):
-        await scraper._open_channel(playwright)
-
     assert playwright.chromium.browsers[0].closed is True
+    assert page.screenshots == [scraper.DEBUG_SCREENSHOT]
 
 
 @pytest.mark.asyncio
@@ -596,32 +558,10 @@ async def test_open_channel_closes_the_browser_when_the_saved_session_fails(monk
     assert playwright.chromium.browsers[0].closed is True
 
 
-@pytest.mark.asyncio
-async def test_open_channel_can_skip_saving_the_session(monkeypatch, session_dir):
-    monkeypatch.setattr(scraper, "_login", _async_recording([]))
-    page = FakeChannelPage()
-
-    _, context, _ = await scraper._open_channel(FakePlaywright(page), save_session=False)
-
-    assert context.saved_state_to is None
-    assert not (session_dir / "state.json").exists()
-
-
 # --- fetch_signal ----------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_fetch_signal_requires_credentials(monkeypatch):
-    monkeypatch.setattr(scraper, "TRW_EMAIL", None)
-
-    with pytest.raises(ValueError, match="TRW_EMAIL"):
-        await scraper.fetch_signal()
-
-
-@pytest.mark.asyncio
 async def test_fetch_signal_returns_allocations_and_closes_the_browser(monkeypatch):
-    monkeypatch.setattr(scraper, "TRW_EMAIL", "test@example.com")
-    monkeypatch.setattr(scraper, "TRW_PASSWORD", "pw")
-    monkeypatch.setattr(scraper, "TRW_TOTP_SECRET", "JBSWY3DPEHPK3PXP")
 
     class FakeAsyncPlaywright:
         async def __aenter__(self): return object()
@@ -629,7 +569,7 @@ async def test_fetch_signal_returns_allocations_and_closes_the_browser(monkeypat
 
     monkeypatch.setattr(scraper, "async_playwright", FakeAsyncPlaywright)
 
-    page = FakeChannelPage(messages=[FakeMessage(body=SIGNAL, timestamp="04/07/2026")])
+    page = FakeChannelPage(messages=[FakeMessage(body=SIGNAL, message_id=_message_id())])
     browser = FakeBrowser(page)
 
     async def opener(p):
@@ -639,16 +579,13 @@ async def test_fetch_signal_returns_allocations_and_closes_the_browser(monkeypat
     allocations, signal_time = await scraper.fetch_signal()
 
     assert allocations == {"BTC": 40.0, "ETH": 30.0, "USDC": 30.0}
-    assert signal_time == "2026-04-07"
+    assert signal_time == "2026-04-07 10:30"
     assert browser.closed is True
 
 
 @pytest.mark.asyncio
 async def test_fetch_signal_runs_one_scrape_at_a_time(monkeypatch):
-    """Concurrent scrapes would race each other's reads and writes of state.json."""
-    monkeypatch.setattr(scraper, "TRW_EMAIL", "test@example.com")
-    monkeypatch.setattr(scraper, "TRW_PASSWORD", "pw")
-    monkeypatch.setattr(scraper, "TRW_TOTP_SECRET", "JBSWY3DPEHPK3PXP")
+    """The poll and a manual /fetch_signal can overlap; the host runs one browser."""
     active, overlaps = [], []
 
     async def scrape():
@@ -669,12 +606,6 @@ async def test_fetch_signal_runs_one_scrape_at_a_time(monkeypatch):
 def _async_returning(value):
     async def _call(*args, **kwargs):
         return value
-    return _call
-
-
-def _async_recording(sink):
-    async def _call(*args, **kwargs):
-        sink.append(args)
     return _call
 
 
