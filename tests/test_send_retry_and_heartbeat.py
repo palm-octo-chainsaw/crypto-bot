@@ -1,4 +1,5 @@
 """Tests for Telegram send retries, the liveness heartbeat, and the error handler."""
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -150,12 +151,23 @@ async def test_a_fresh_command_is_run(fake_context, fake_update):
 
 
 @pytest.mark.asyncio
-async def test_an_hour_without_a_snapshot_is_skipped(monkeypatch, fake_context):
-    def unreadable():
-        raise AccountUnreadable("Hyperliquid could not be read")
-    monkeypatch.setattr(ch.portfolio, "snapshot", unreadable)
+@pytest.mark.parametrize("failure", [None, AccountUnreadable("Hyperliquid could not be read")])
+async def test_the_hourly_snapshot_leaves_the_shared_portfolio_and_the_event_loop_alone(
+        monkeypatch, fake_context, failure):
+    threads = []
+
+    class OwnPortfolio:
+        def snapshot(self):
+            threads.append(threading.current_thread())
+            if failure:
+                raise failure
+    monkeypatch.setattr(ch, "Portfolio", OwnPortfolio)
+    monkeypatch.setattr(ch, "portfolio", None)
 
     await ch.hourly_snapshot(fake_context)  # must not raise into the job queue
+
+    assert len(threads) == 1
+    assert threads[0] is not threading.current_thread()
 
 
 @pytest.mark.asyncio

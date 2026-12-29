@@ -182,8 +182,9 @@ def test_the_hourly_snapshot_records_only_what_was_read(_sid, record):
     assert record.call_args.kwargs["total_value_usd"] == pytest.approx(900.0)
     assert record.call_args.kwargs["partial"] is False
 
+    unreadable = _portfolio(degraded=True)
     with pytest.raises(pf.AccountUnreadable):
-        _portfolio(degraded=True).snapshot()
+        unreadable.snapshot()
     record.assert_called_once()
 
 

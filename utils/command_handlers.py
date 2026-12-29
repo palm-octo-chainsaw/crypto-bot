@@ -131,7 +131,7 @@ async def _deliver_outbox(bot: ExtBot) -> None:
         try:
             await bot.send_message(**_outbox[0])
         except BadRequest as err:
-            logger.error("Telegram refused a late message, dropping it: %s", err)
+            logger.exception("Telegram refused a late message, dropping it: %s", err)
         except TelegramError as err:
             logger.warning("%d messages are waiting for Telegram: %s", len(_outbox), err)
             return
@@ -207,9 +207,13 @@ async def heartbeat(context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def hourly_snapshot(context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Record the account's value for /performance, or skip the hour when it can't be read."""
+    """Record the account's value for /performance, or skip the hour when it can't be read.
+
+    In a thread, to keep the event loop free, and so on a portfolio of its own: the shared
+    one may be in the middle of a rebalance, which must not see its holdings change.
+    """
     try:
-        portfolio.snapshot()
+        await asyncio.to_thread(lambda: Portfolio().snapshot())
     except Exception as err:
         logger.warning("No snapshot this hour: %s", err)
 
