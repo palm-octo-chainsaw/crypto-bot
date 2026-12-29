@@ -208,6 +208,8 @@ The bot polls TRW for new RSPS signals every 15 minutes. Each signal is stored w
 
 When a new signal is detected, targets are updated and the auto-rebalance only fires if any asset drifts more than 3% from the new targets. Otherwise the signal is applied silently and trades are skipped.
 
+A signal that could not be traded, because balances or prices could not be read or every order was refused, stays pending. Each poll tries it again until it works, also after a restart. The chat is told about the first failure and about the trades once they go out.
+
 ### Logging in to TRW
 
 The bot reads TRW with a session saved in `.trw_session/state.json`. TRW's login form asks to verify

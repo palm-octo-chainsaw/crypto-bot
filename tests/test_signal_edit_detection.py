@@ -55,7 +55,7 @@ async def test_poll_signal_reapplies_on_edited_signal(monkeypatch, fake_context)
     monkeypatch.setattr(ch, "get_latest_allocations", lambda: old_allocs)
 
     recorded = {}
-    monkeypatch.setattr(ch, "record_signal", lambda allocs, message_timestamp=None: recorded.update(allocs=allocs, ts=message_timestamp) or 1)
+    monkeypatch.setattr(ch, "record_signal", lambda allocs, message_timestamp=None, pending=False: recorded.update(allocs=allocs, ts=message_timestamp) or 1)
 
     applied = {}
     monkeypatch.setattr(ch, "_apply_allocations", lambda allocs: applied.update(allocs=allocs))
@@ -154,7 +154,7 @@ async def test_poll_signal_applies_when_timestamp_missing_but_allocations_change
     monkeypatch.setattr(ch, "get_latest_allocations", lambda: {"ETH": 83.3, "USDC": 16.7})
 
     recorded = {}
-    monkeypatch.setattr(ch, "record_signal", lambda allocs, message_timestamp=None: recorded.update(allocs=allocs, ts=message_timestamp) or 1)
+    monkeypatch.setattr(ch, "record_signal", lambda allocs, message_timestamp=None, pending=False: recorded.update(allocs=allocs, ts=message_timestamp) or 1)
     applied = {}
     monkeypatch.setattr(ch, "_apply_allocations", lambda allocs: applied.update(allocs=allocs))
 
@@ -229,7 +229,7 @@ async def test_poll_signal_skips_rebalance_when_within_drift(monkeypatch, fake_c
     monkeypatch.setattr(ch, "scrape_signal", fake_scrape)
     monkeypatch.setattr(ch, "get_latest_message_timestamp", lambda: "2026-04-30 00:10")
     monkeypatch.setattr(ch, "get_latest_allocations", lambda: {"BTC": 50.0, "ETH": 33.3, "USDC": 16.7})
-    monkeypatch.setattr(ch, "record_signal", lambda allocs, message_timestamp=None: 1)
+    monkeypatch.setattr(ch, "record_signal", lambda allocs, message_timestamp=None, pending=False: 1)
     monkeypatch.setattr(ch, "_apply_allocations", lambda allocs: None)
 
     def fake_listener():
