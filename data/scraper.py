@@ -89,10 +89,10 @@ class TRWLoginRequiredError(RuntimeError):
 
 
 class AmbiguousSignalError(ValueError):
-    """The signal's text does not say which way a position goes.
+    """The signal's text does not say which way a position goes, or does not add up.
 
     Raised rather than guessed: reading a short as a long buys the coin the signal
-    says to bet against.
+    says to bet against, and scaling up part of a book oversizes what was read of it.
     """
 
 
@@ -183,7 +183,7 @@ def parse_signal(text: str) -> dict[str, float]:
     """Read a signal's allocations as signed weights: a short is negative.
 
     Raises AmbiguousSignalError when the text does not say which way a position
-    goes, or names one coin on both sides.
+    goes, names one coin on both sides, or does not add up to a whole portfolio.
     """
     if any(title.group("side") for title in SIGNAL_TITLE.finditer(text)):
         return _parse_split_signal(text)
@@ -198,27 +198,24 @@ def parse_signal(text: str) -> dict[str, float]:
         raise AmbiguousSignalError(f"Signal lists {', '.join(both)} as both long and short")
     _fund_shorts_from_cash(longs, shorts)
 
-    # Gross: a short's weight is part of the book, so leaving it out of the total
-    # would scale the longs up into the room it takes.
+    # Gross: a short's weight is part of the book.
     total_allocation = sum(longs.values()) + sum(shorts.values())
     if total_allocation == 0:
         logger.warning("Parsed allocations sum to 0%% — returning empty")
         return {}
 
-    factor = 1.0
+    # Any other total means that positions went unread or were counted twice, or that this
+    # is only a message about the signal: "RSPS signal is late, we cut 10% SOL" is no 100% SOL.
     if not (FULL_BOOK[0] <= total_allocation <= FULL_BOOK[1]):
-        logger.warning(
-            "Parsed allocations sum to %.2f%% (outside [95%%, 105%%]); normalizing to 100%%",
-            total_allocation,
-        )
-        factor = 100.0 / total_allocation
+        raise AmbiguousSignalError(
+            f"Signal adds up to {total_allocation:.2f}%, which is not a whole portfolio")
 
     if shorts:
         logger.info("Signal shorts %s", ", ".join(f"{s} {pct:.2f}%" for s, pct in shorts.items()))
-    return _signed(longs, shorts, factor)
+    return _signed(longs, shorts)
 
 
-def _signed(longs: dict[str, float], shorts: dict[str, float], factor: float) -> dict[str, float]:
+def _signed(longs: dict[str, float], shorts: dict[str, float], factor: float = 1.0) -> dict[str, float]:
     """Both sides as one {coin: weight}, scaled by `factor`, the shorts negative."""
     allocations = {symbol: pct * factor for symbol, pct in longs.items()}
     allocations.update({symbol: -pct * factor if pct else 0.0 for symbol, pct in shorts.items()})

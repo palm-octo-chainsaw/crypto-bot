@@ -18,7 +18,11 @@ HYPERLIQUID_INFO_URL = "https://api.hyperliquid.xyz/info"
 def _all_mids(**params) -> dict[str, str]:
     response = requests.post(HYPERLIQUID_INFO_URL, json={"type": "allMids", **params}, timeout=10)
     response.raise_for_status()
-    return response.json()
+    mids = response.json()
+    if not mids:
+        # Taken as it is, every coin would count as not listed.
+        raise ValueError("Hyperliquid answered without any prices")
+    return mids
 
 
 def _hyperliquid_mids(symbols: list[str]) -> dict[str, str]:
@@ -51,11 +55,13 @@ def hyperliquid_lists(symbol: str) -> bool | None:
         return None
 
 
-def fetch_prices(symbols: list) -> dict[str, float]:
+def fetch_prices(symbols: list, required: set | None = None) -> dict[str, float]:
     """USD prices off Hyperliquid's perp mids, the venue the book is traded on.
 
     A perp's mid is used for its spot token too: the two track each other within a
     few basis points, and every coin the bot holds has a perp but not a spot book.
+    A symbol without a price raises when it is `required`, which all are unless it is
+    given; any other is left out.
     """
     wanted = [s.upper() for s in symbols]
     try:
@@ -69,7 +75,7 @@ def fetch_prices(symbols: list) -> dict[str, float]:
         price = 1.0 if symbol == "USDC" else _perp_price(mids, symbol)
         if price is not None:
             prices[symbol] = price
-    missing = [s for s in wanted if s not in prices]
+    missing = [s for s in wanted if s not in prices and (required is None or s in required)]
     if missing:
         raise PriceFetchError(f"missing prices for: {', '.join(missing)}")
 

@@ -259,8 +259,33 @@ async def test_poll_signal_announces_recovery_after_failures(monkeypatch, fake_c
 
 
 @pytest.mark.asyncio
-async def test_poll_signal_skips_rebalance_within_drift_threshold(
+@pytest.mark.parametrize("change", [
+    {"ETH": 0.0, "SOL": 2.0},
+    {"BTC": 5.5, "USDC": 85.1},
+    {"WTI OIL": 0.0, "SOL": -2.7},
+], ids=["one coin for another", "half a point", "only a short"])
+async def test_a_changed_signal_is_traded_however_small_the_change(
+        monkeypatch, fake_context, stub_portfolio, new_signal, change):
+    """In the signal of 2026-12-29 the 3% drift threshold would miss any coin being dropped but BTC."""
+    last = {"BTC": 6.0, "ETH": 2.0, "ZEC": 2.0, "BRENT OIL": -2.7, "WTI OIL": -2.7, "USDC": 84.6}
+    monkeypatch.setattr(ch, "get_latest_allocations", lambda: last)
+    monkeypatch.setattr(ch, "scrape_signal", _scraper_returning({**last, **change}, "2026-12-30 00:04"))
+    stub_portfolio.send_rebalance = False
+
+    await ch.poll_signal(fake_context)
+
+    stub_portfolio.execute_rebalance.assert_called_once_with(dry_run=False)
+
+
+@pytest.mark.asyncio
+async def test_a_repeated_signal_is_traded_only_past_the_drift_threshold(
         monkeypatch, fake_context, stub_portfolio, new_signal):
+    monkeypatch.setattr(ch, "get_latest_allocations", lambda: dict(new_signal))
+
+    await ch.poll_signal(fake_context)
+    stub_portfolio.execute_rebalance.assert_called_once_with(dry_run=False)
+
+    stub_portfolio.execute_rebalance.reset_mock()
     stub_portfolio.send_rebalance = False
 
     await ch.poll_signal(fake_context)

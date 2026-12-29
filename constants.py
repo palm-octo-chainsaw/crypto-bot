@@ -32,13 +32,15 @@ HYPERLIQUID_PRIVATE_KEY = getenv("HYPERLIQUID_PRIVATE_KEY", "")
 # Cross-margin leverage set on each shorted coin. At 1x the margin equals the
 # position, so a coin has to roughly double before the account is at risk.
 SHORT_LEVERAGE = max(int(getenv("SHORT_LEVERAGE", "1")), 1)
-# Backstop for the degraded-venue check in Balance.degraded: a snapshot worth
-# less than this fraction of the last clean one is treated as a failed read
-# rather than a real drawdown. Must be between 0 and 1 — a ratio of 1 or more
-# would reject every write, including gains.
+# Backstop for the degraded-venue check in Balance.degraded: an account worth
+# less than this fraction of the last clean snapshot is treated as a failed read
+# rather than a real drawdown. Its snapshot is marked partial and no rebalance
+# trades on it. Must be between 0 and 1 — a ratio of 1 or more would reject every
+# read, including gains.
 SNAPSHOT_GATE_MIN_RATIO = min(max(float(getenv("SNAPSHOT_GATE_MIN_RATIO", "0.2")), 0.0), 0.99)
 # Only apply that gate against a recent baseline, so a genuine collapse cannot
-# lock snapshots out forever: once the last clean row ages past this, writes resume.
+# lock snapshots and trades out forever: once the last clean row ages past this,
+# both resume.
 SNAPSHOT_GATE_MAX_AGE_HOURS = float(getenv("SNAPSHOT_GATE_MAX_AGE_HOURS", "48"))
 # Optional: new signals are also posted here. Empty disables Discord.
 DISCORD_WEBHOOK_URL = getenv("DISCORD_WEBHOOK_URL", "")

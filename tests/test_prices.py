@@ -34,11 +34,12 @@ UNREADABLE = [
     FakeResponse(status_code=429),
     FakeResponse(status_code=500),
     FakeResponse(ValueError("not JSON")),
+    FakeResponse({}),
     FakeResponse({"BTC": "n/a"}),
 ]
 
 
-@pytest.mark.parametrize("response", UNREADABLE[:4])
+@pytest.mark.parametrize("response", UNREADABLE[:5])
 def test_fetch_prices_raises_when_hyperliquid_cannot_be_read(monkeypatch, response):
     _answer(monkeypatch, response)
 

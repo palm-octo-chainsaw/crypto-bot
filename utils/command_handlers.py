@@ -677,19 +677,6 @@ def _format_signal_message(allocations: dict, signal_time: str | None) -> str:
     return "\n".join(lines)
 
 
-def _shorts_changed(allocations: dict) -> bool:
-    """Whether a new signal moves the shorts the bot trades.
-
-    The spot drift check cannot see them: a signal that only reshuffles its shorts
-    leaves every spot weight, USDC included, where it was.
-    """
-    if not constants.SHORTS_ENABLED:
-        return False
-    _, new = split_shorts(allocations)
-    _, old = split_shorts(get_latest_allocations() or {})
-    return not _allocations_match(new, old)
-
-
 async def _post_signal_to_discord(bot: ExtBot, allocations: dict, signal_time: str | None) -> None:
     global _discord_status
     posted = await discord.post_signal(allocations, signal_time)
@@ -925,8 +912,9 @@ async def poll_signal(context: ContextTypes.DEFAULT_TYPE) -> None:
         _last_poll_status = skip_status
         return
 
-    # The drift check sees neither a change of shorts nor what was left undone.
-    must_trade = owed or _shorts_changed(allocations)
+    # A changed signal is traded however small the change: a whole position can be smaller
+    # than the drift threshold, which only decides on a signal that repeats the last one.
+    must_trade = owed or not _allocations_match(allocations, get_latest_allocations())
     if skip_status:
         logger.info("poll_signal: trying again to trade the signal of %s", signal_time)
         _last_poll_status = "pending signal traded"

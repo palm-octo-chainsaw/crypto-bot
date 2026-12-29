@@ -223,6 +223,11 @@ def _is_collapse(total_value_usd: float, now: datetime, previous: dict | None) -
     return total_value_usd < previous["total_value_usd"] * SNAPSHOT_GATE_MIN_RATIO
 
 
+def has_collapsed(total_value_usd: float) -> bool:
+    """Whether a total is too far below the last clean snapshot to be believed."""
+    return _is_collapse(total_value_usd, datetime.now(timezone.utc), get_latest_snapshot())
+
+
 def record_snapshot(signal_id: int | None, total_value_usd: float,
                     balances: dict, prices: dict, values_usd: dict, targets: dict,
                     partial: bool = False, display_rate: DisplayRate | None = None) -> None:
@@ -232,8 +237,7 @@ def record_snapshot(signal_id: int | None, total_value_usd: float,
     kept for the audit trail but excluded from every baseline query, so an outage
     leaves a gap in /performance rather than a false six-digit percentage.
     """
-    now = datetime.now(timezone.utc)
-    if not partial and _is_collapse(total_value_usd, now, get_latest_snapshot()):
+    if not partial and has_collapsed(total_value_usd):
         logger.error(
             "Recording snapshot of $%.2f USD as partial: implausible drop from the last clean one",
             total_value_usd,
@@ -248,7 +252,7 @@ def record_snapshot(signal_id: int | None, total_value_usd: float,
                 targets, partial, fx_currency, fx_rate)
                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
             (
-                now,
+                datetime.now(timezone.utc),
                 signal_id,
                 total_value_usd,
                 json.dumps(balances),

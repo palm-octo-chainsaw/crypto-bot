@@ -3,7 +3,8 @@ from data.prices import fetch_prices
 from data.fx import money, rate_now
 from data.trading import create_hyperliquid
 from data.database import (
-    Fee, record_snapshot, record_trade, get_latest_signal_id, get_latest_allocations, mark_signal_traded,
+    Fee, record_snapshot, record_trade, get_latest_signal_id, get_latest_allocations, has_collapsed,
+    mark_signal_traded,
 )
 from data.hyperliquid_account import UNIFIED, UnsupportedAccountMode, perp_coin
 from data.hyperliquid_book import OIL_NAMES, account_state, execute_legs, mid_price, open_perps, perp_symbol
@@ -14,7 +15,7 @@ from data.balance import Balance
 import constants
 from constants import (
     HYPERLIQUID_ACCOUNT_ADDRESS, HYPERLIQUID_PRIVATE_KEY,
-    MIN_TRADE_USD, REBALANCE_RESERVE_PCT,
+    MIN_TRADE_USD, REBALANCE_RESERVE_PCT, SNAPSHOT_GATE_MAX_AGE_HOURS, SNAPSHOT_GATE_MIN_RATIO,
 )
 
 
@@ -26,6 +27,10 @@ REBALANCE_THRESHOLD_PCT = 3.0
 SUMMARY_MIN_PCT = 0.05
 # USDC missing by less than a cent is rounding, not a shortfall to report.
 MIN_SHORTFALL_USD = 0.01
+IMPLAUSIBLE_TOTAL_REPLY = (
+    f"⚠️ Hyperliquid shows the account empty, or below {SNAPSHOT_GATE_MIN_RATIO:.0%} of its last snapshot — "
+    "refusing to trade on what looks like a failed read. After a withdrawal that large, trading resumes "
+    f"{SNAPSHOT_GATE_MAX_AGE_HOURS:g} hours after that snapshot.")
 
 
 def _trade_status(trade: dict) -> str:
@@ -138,8 +143,18 @@ class Portfolio:
         logger.debug("Portfolio updated: %s", self.holdings)
 
     def fetch_live_data(self) -> tuple[dict, dict, float]:
-        prices = fetch_prices(list(self.holdings))
-        values = {symbol: amount * prices[symbol] for symbol, amount in self.holdings.items()}
+        """(prices, USD values, total) of the coins held or wanted.
+
+        A coin Hyperliquid delists has no price, which must not stop the trades in all the
+        others. Only one that is held has to have one, or the total would be wrong. One that
+        is just wanted is dropped from the holdings, and so reported as untracked.
+        """
+        needed = [symbol for symbol, amount in self.holdings.items() if amount or self.targets.get(symbol)]
+        prices = fetch_prices(needed, required={symbol for symbol in needed if self.holdings[symbol]})
+        for symbol in needed:
+            if symbol not in prices:
+                del self.holdings[symbol]
+        values = {symbol: self.holdings[symbol] * price for symbol, price in prices.items()}
         total_value = sum(values.values())
         logger.debug("Total: %s", total_value)
         return prices, values, total_value
@@ -253,7 +268,7 @@ class Portfolio:
         return {
             symbol: ((self.targets[symbol] / 100) * usable_value - values[symbol]) / prices[symbol]
                     if prices[symbol] > 0 else 0.0
-            for symbol in self.holdings
+            for symbol in values
         }
 
     def calculate_rebalance(self, prices: dict, values: dict, total_value: float) -> dict[str, float]:
@@ -375,12 +390,30 @@ class Portfolio:
                     f"— refusing to rebalance.")
         return None
 
+    @staticmethod
+    def _implausible(total_value: float) -> bool:
+        """Whether the account's total looks like a failed read rather than what it holds.
+
+        Hyperliquid can answer without an error and still leave balances out. They would
+        count as sold, and the rebalance would close everything else to match.
+        """
+        if total_value <= 0:
+            return True
+        try:
+            return has_collapsed(total_value)
+        except Exception as err:
+            logger.exception("Could not compare the total with the last snapshot: %s", err)
+            return False
+
     def execute_rebalance(self, dry_run: bool = True) -> str:
         refusal = self._refusal()
         if refusal:
             return refusal
 
         prices, values, total_value = self.fetch_live_data()
+        if self._implausible(total_value):
+            logger.error("Refusing to rebalance: a total of $%.2f is implausible", total_value)
+            return IMPLAUSIBLE_TOTAL_REPLY
         rebalance = self._compute_rebalance(prices, values, total_value)
 
         sells, buys, skipped = self._plan_trades(rebalance, prices)

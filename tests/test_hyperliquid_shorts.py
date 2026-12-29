@@ -9,7 +9,6 @@ import data.hyperliquid_book as book
 import data.shorts as shorts_module
 import data.trading as trading
 import portfolio as pf
-import utils.command_handlers as ch
 from data.balance import Balance
 from data.hyperliquid_book import execute_legs, perp_symbol
 from data.shorts import plan_shorts
@@ -397,23 +396,6 @@ def test_hyperliquid_without_an_address_is_degraded(monkeypatch):
     b = _hl_balance(monkeypatch, address="")
     assert b.holdings({})["USDC"] == 0.0
     assert b.degraded
-
-
-# --- signal polling --------------------------------------------------------
-
-def test_a_signal_that_only_moves_shorts_counts_as_changed(monkeypatch):
-    monkeypatch.setattr(constants, "SHORTS_ENABLED", True)
-    monkeypatch.setattr(ch, "get_latest_allocations", lambda: {"USDC": 90.0, "SOL": -10.0})
-
-    assert ch._shorts_changed({"USDC": 90.0, "ETH": -10.0})
-    assert not ch._shorts_changed({"USDC": 90.0, "SOL": -10.0})
-
-
-def test_shorts_never_force_a_rebalance_when_disabled(monkeypatch):
-    monkeypatch.setattr(constants, "SHORTS_ENABLED", False)
-    monkeypatch.setattr(ch, "get_latest_allocations", lambda: {"USDC": 90.0, "SOL": -10.0})
-
-    assert not ch._shorts_changed({"USDC": 90.0, "ETH": -10.0})
 
 
 # --- /check ----------------------------------------------------------------

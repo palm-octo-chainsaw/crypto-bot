@@ -7,7 +7,7 @@ import pytest
 from playwright.async_api import TimeoutError as PwTimeout
 
 import data.scraper as scraper
-from data.scraper import parse_signal
+from data.scraper import AmbiguousSignalError, parse_signal
 
 
 # --- fakes -----------------------------------------------------------------
@@ -229,10 +229,15 @@ def test_parse_signal_returns_empty_when_allocations_sum_to_zero():
     assert parse_signal("RSPS Signal:\n0% BTC\n0% ETH") == {}
 
 
-def test_parse_signal_normalizes_a_total_outside_the_tolerance():
-    """A signal that sums to 200% is rescaled rather than trusted as written."""
-    result = parse_signal("RSPS Signal:\n100% BTC\n100% ETH")
-    assert result == {"BTC": 50.0, "ETH": 50.0}
+@pytest.mark.parametrize("text", [
+    "RSPS Signal:\n100% BTC\n100% ETH",
+    "RSPS Signal:\n40% BTC\n20% ETH",
+    "Reminder: the RSPS signal is late today. We cut 10% SOL yesterday.",
+], ids=["counted twice", "partly unread", "only about a signal"])
+def test_parse_signal_refuses_a_total_that_is_not_a_whole_portfolio(text):
+    """Scaled to 100% instead, the last one put everything into SOL."""
+    with pytest.raises(AmbiguousSignalError, match="not a whole portfolio"):
+        parse_signal(text)
 
 
 def test_parse_signal_keeps_a_total_inside_the_tolerance():

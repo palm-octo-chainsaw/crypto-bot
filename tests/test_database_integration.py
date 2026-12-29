@@ -167,6 +167,15 @@ def test_record_snapshot_stores_collapsed_total_as_partial(db):
     assert rows == [(2.64, True), (10000.0, False)]
 
 
+def test_a_total_collapses_against_the_last_clean_snapshot(db):
+    assert not db.has_collapsed(2.64), "nothing to compare with yet"
+    db.record_snapshot(None, 10000.0, {}, {}, {}, {})
+    db.record_snapshot(None, 2.64, {}, {}, {}, {})
+
+    assert db.has_collapsed(2.64)
+    assert not db.has_collapsed(9000.0)
+
+
 def test_a_partial_row_cannot_disarm_the_gate(db):
     """Benchmarking against the last row — partial included — admitted every later one."""
     db.record_snapshot(None, 10000.0, {}, {}, {}, {})

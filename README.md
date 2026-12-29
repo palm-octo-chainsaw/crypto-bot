@@ -141,10 +141,12 @@ from an empty account. `Balance.degraded` records that, and two things follow fr
   reported +442,768%.)
 
 A missing `HYPERLIQUID_ACCOUNT_ADDRESS` counts as degraded too: nothing was read, which is not the
-same as nothing held. As a backstop for failures that report a plausible-looking total,
-`SNAPSHOT_GATE_MIN_RATIO` marks any snapshot below that fraction of the last clean one as partial;
-the gate disarms once that baseline is older than `SNAPSHOT_GATE_MAX_AGE_HOURS`, so a genuine
-collapse cannot wedge writes forever.
+same as nothing held. So do open positions without any USDC behind them.
+
+As a backstop for failures that report a plausible-looking total, one below `SNAPSHOT_GATE_MIN_RATIO`
+of the last clean snapshot is recorded as partial and not traded on. The gate disarms once that
+baseline is older than `SNAPSHOT_GATE_MAX_AGE_HOURS`, so a genuine collapse, or a withdrawal that
+large, cannot block the bot forever. An account that reads as empty is never traded on.
 
 ## Architecture
 
@@ -185,8 +187,8 @@ Hyperliquid, each capped 1% through the mid:
   notional comes out of the USDC, so the coins and USDC add up to the equity.
 - Each rebalance places every sell and cover first, then the buys and opens, scaled down together
   to the free USDC. What the USDC could not carry is reported.
-- A signal token outside the static list is tracked when Hyperliquid lists a perp for it. Any other
-  is reported, and its weight stays in USDC.
+- A coin is traded when Hyperliquid lists a perp for it. Any other a signal names is reported, and its
+  weight stays in USDC.
 
 Trades below the minimum are skipped as dust. The minimum is the larger of `MIN_TRADE_USD`
 (default $1) and Hyperliquid's own, read from ccxt market metadata ($10). Only an order that closes a
@@ -207,7 +209,7 @@ between the two. Portfolio margin is refused outright.
 
 The bot polls TRW for new RSPS signals every 15 minutes. Each signal is stored with the time its message was posted (`2026-04-18 03:09`, read from the message's ID), and one already stored is not processed again. If TRW opens the channel on older messages, the scraper clicks "See present" to jump to the latest.
 
-When a new signal is detected, targets are updated and the auto-rebalance only fires if any asset drifts more than 3% from the new targets. Otherwise the signal is applied silently and trades are skipped.
+When a new signal is detected, targets are updated. One that changes any weight, long or short, is traded however small the change; orders below the minimum are still skipped as dust. One that only repeats the last signal is traded if an asset has drifted more than 3% from its target.
 
 A signal that could not be traded, because balances or prices could not be read or every order was refused, stays pending. Each poll tries it again until it works, also after a restart. The chat is told about the first failure and about the trades once they go out.
 
@@ -249,8 +251,9 @@ coin the signal is betting against. When it can't tell which side an allocation 
 short names no coin, the whole signal is rejected and the targets stay as they were. The failure
 counts as a failed scrape (alerted on the third in a row) and shows in `/fetch_signal`.
 
-The 95–105% total check uses the gross total (longs + shorts), so a short's weight is never spread
-across the longs.
+A signal under a single `RSPS Signal` title has to add up to 95–105%, longs and shorts together. Any
+other total means that part of it was misread, or that the message only talks about a signal, and it is
+rejected the same way.
 
 With `SHORTS_ENABLED` off, that USDC just sits in the account. With it on, every rebalance (manual or
 after a new signal) brings the shorts on Hyperliquid perps to the latest stored signal:
@@ -266,7 +269,6 @@ after a new signal) brings the shorts on Hyperliquid perps to the latest stored 
   no perp is skipped and its weight stays in USDC.
 - Oil (`WTI OIL`, `BRENT OIL`) trades on trade.xyz, an exchange that runs on Hyperliquid and is
   margined from the same USDC, which needs a Unified account.
-- A new signal that only changes its shorts still triggers the auto-rebalance.
 - Covers go first, so the margin they release can back the opens.
 - A long perp is never covered as a short: it is one of the bot's longs.
 - If the latest signal can't be read or Hyperliquid can't be reached, the positions are left as

@@ -78,10 +78,10 @@ def test_parse_signal_does_not_read_short_term_as_a_short():
     assert parse_signal("RSPS Signal:\n60% BTC (short-term)\n40% ETH") == {"BTC": 60.0, "ETH": 40.0}
 
 
-def test_parse_signal_normalizes_on_the_gross_total():
-    """A short counts toward the book's size; netting it would inflate the longs."""
-    result = parse_signal("RSPS Signal:\n80% BTC\n40% SOL short")
-    assert result == pytest.approx({"BTC": 200 / 3, "SOL": -100 / 3})
+def test_parse_signal_counts_a_short_toward_the_total():
+    assert parse_signal("RSPS Signal:\n80% BTC\n20% SOL short") == {"BTC": 80.0, "SOL": -20.0}
+    with pytest.raises(AmbiguousSignalError, match="adds up to 120.00%"):
+        parse_signal("RSPS Signal:\n80% BTC\n40% SOL short")
 
 
 def test_parse_signal_takes_shorts_out_of_an_all_cash_book():

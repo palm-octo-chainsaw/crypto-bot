@@ -122,7 +122,7 @@ async def test_a_failed_announcement_does_not_cost_the_trade(book, stored, fake_
 
 @pytest.mark.asyncio
 async def test_a_retry_trades_what_the_drift_check_cannot_see(book, stored, fake_context):
-    """A signal that only moves its shorts leaves every long within the threshold."""
+    """What a failed poll left undone can be smaller than the threshold."""
     stored.update(allocations=dict(SIGNAL), time="2026-12-29 10:00", pending=True)
     book.send_rebalance = False
 
@@ -132,7 +132,8 @@ async def test_a_retry_trades_what_the_drift_check_cannot_see(book, stored, fake
 
 
 @pytest.mark.asyncio
-async def test_a_signal_within_the_threshold_is_settled_without_a_trade(book, stored, fake_context):
+async def test_a_repeated_signal_within_the_threshold_is_settled_without_a_trade(book, stored, fake_context):
+    stored["allocations"] = dict(SIGNAL)
     book.send_rebalance = False
 
     await ch.poll_signal(fake_context)
