@@ -1,9 +1,27 @@
+import os
 import sys
 from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+# Read before any test imports constants, which loads .env: the database named there is
+# the bot's own, and no test should run in it.
+DATABASE_URL = os.getenv("DATABASE_URL")
+
+
+@pytest.fixture(scope="session")
+def database_url(tmp_path_factory):
+    """The Postgres DATABASE_URL names, as in CI, or else one that lives for this run only."""
+    if DATABASE_URL:
+        yield DATABASE_URL
+        return
+    import pixeltable_pgserver
+
+    data = tmp_path_factory.mktemp("postgres")
+    with pixeltable_pgserver.get_server(data, cleanup_mode="delete") as server:
+        yield server.get_uri()
 
 
 class FakeBot:

@@ -1,34 +1,29 @@
 """Integration tests for the Postgres data layer.
 
-Skipped unless DATABASE_URL points at a reachable Postgres. Each test runs
-against an isolated schema so it never touches real data. Run locally with:
-
-    DATABASE_URL=postgresql://postgres@localhost:5432/postgres pytest tests/test_database_integration.py
+They run in a Postgres that is started for the run and removed after it, unless
+DATABASE_URL is set in the environment, as CI does. The one in .env is never used.
+Each test gets a schema of its own.
 """
-import os
 import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
-DATABASE_URL = os.getenv("DATABASE_URL")
-pytestmark = pytest.mark.skipif(not DATABASE_URL, reason="DATABASE_URL not set")
-
 
 @pytest.fixture
-def db(monkeypatch):
+def db(monkeypatch, database_url):
     """Provision an isolated schema, point the module at it, and drop it after."""
     import psycopg
 
     schema = "test_" + uuid.uuid4().hex[:12]
-    base = psycopg.connect(DATABASE_URL, autocommit=True)
+    base = psycopg.connect(database_url, autocommit=True)
     base.execute(f'CREATE SCHEMA "{schema}"')
 
     # Route every connection the module opens into the throwaway schema.
     import data.database as database
 
     def connect_in_schema():
-        conn = psycopg.connect(DATABASE_URL)
+        conn = psycopg.connect(database_url)
         conn.execute(f'SET search_path TO "{schema}"')
         return conn
 
