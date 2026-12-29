@@ -58,7 +58,8 @@ async def test_a_signal_is_traded_by_the_next_poll_when_the_first_cannot_read_pr
     assert "not traded yet" in ch._last_poll_status
     announcement, alert = fake_context.bot.sent
     assert "New RSPS Signal" in announcement
-    assert "Auto-rebalance failed" in alert and "tries again" in alert
+    assert "Auto-rebalance failed" in alert
+    assert "tries again" in alert
 
     await ch.poll_signal(fake_context)
 
