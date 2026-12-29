@@ -1,5 +1,0 @@
-Package {
-    name: "hello"
-    version: "0.1.0"
-    entry: "hello.main"
-}
