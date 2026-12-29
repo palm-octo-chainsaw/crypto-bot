@@ -589,11 +589,11 @@ def _allocations_match(a: dict | None, b: dict | None, tol: float = 0.01) -> boo
 def _is_same_signal(allocations: dict, signal_time: str | None) -> bool:
     """True when this scrape shows the signal we already recorded.
 
-    The scraper's page-body fallback cannot read a message timestamp, so a
-    flaky scrape returns ``signal_time=None``. Demanding a timestamp match
-    there would report the signal we already hold as new. With no timestamp to
-    compare we cannot tell the two apart, so fall back to the allocations —
-    re-applying identical allocations is a no-op rebalance either way.
+    A scrape that cannot tell when the message was posted returns
+    ``signal_time=None``. Demanding a timestamp match there would report the
+    signal we already hold as new. With no timestamp to compare we cannot tell
+    the two apart, so fall back to the allocations — re-applying identical
+    allocations is a no-op rebalance either way.
     """
     if not _allocations_match(allocations, get_latest_allocations()):
         return False

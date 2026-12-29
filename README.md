@@ -6,8 +6,8 @@ A Telegram bot for tracking a crypto portfolio on Hyperliquid, executing rebalan
 
 - **Portfolio tracking** — combines a Hyperliquid account's spot coins, perps and USDC into a single portfolio view
 - **Portfolio rebalancing** — computes per-asset deltas against target allocations and executes market orders on Hyperliquid
-- **Signal scraping** — fetches RSPS signal allocations via headless browser with TOTP authentication, with timestamp-based deduplication
-- **Stale signal detection** — normalizes relative timestamps and auto-clicks "Viewing older messages" to ensure the latest signal is fetched
+- **Signal scraping** — fetches RSPS signal allocations via headless browser with a session you log in to by hand, with timestamp-based deduplication
+- **Stale signal detection** — reads each message's posting time from its ID and auto-clicks "See present" to ensure the latest signal is fetched
 - **Shutdown notifications** — sends a Telegram message when the bot stops
 - **Dry-run mode** — preview trades before executing anything real
 - **Dust filtering** — skips trades below a configurable USD minimum to avoid exchange errors
@@ -56,11 +56,6 @@ META_MASK=your_evm_wallet_address
 
 # Currency values are shown in (optional, default EUR; /currency changes it)
 DISPLAY_CURRENCY=EUR
-
-# Signal scraper (optional)
-TRW_EMAIL=your_email
-TRW_PASSWORD=your_password
-TRW_TOTP_SECRET=your_totp_secret
 
 # Discord (optional) — new signals are also posted to this channel webhook
 DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/...
@@ -165,7 +160,7 @@ run.py                          # Entry point, registers Telegram handlers
 │   ├── database.py             # PostgreSQL signal/trade/snapshot storage
 │   ├── prices.py               # Hyperliquid prices
 │   ├── fx.py                   # Display currency (USD → EUR etc.)
-│   └── scraper.py              # Signal scraper (Playwright + TOTP)
+│   └── scraper.py              # Signal scraper (Playwright)
 ├── utils/
 │   ├── command_handlers.py     # Telegram command handlers
 │   └── helpers.py              # JSON I/O, logging, formatting
@@ -209,9 +204,30 @@ between the two. Portfolio margin is refused outright.
 
 ## Signal Polling
 
-The bot polls TRW for new RSPS signals every 10 minutes. Each signal's message timestamp is normalized (relative dates like "Today at 3:09 AM" become absolute `2026-04-18 03:09`) and stored in the database. Signals are deduplicated by timestamp to avoid reprocessing stale data. If TRW loads the page at an old scroll position, the scraper clicks the "Viewing older messages" banner to jump to the latest.
+The bot polls TRW for new RSPS signals every 15 minutes. Each signal is stored with the time its message was posted (`2026-04-18 03:09`, read from the message's ID), and one already stored is not processed again. If TRW opens the channel on older messages, the scraper clicks "See present" to jump to the latest.
 
 When a new signal is detected, targets are updated and the auto-rebalance only fires if any asset drifts more than 3% from the new targets. Otherwise the signal is applied silently and trades are skipped.
+
+### Logging in to TRW
+
+The bot reads TRW with a session saved in `.trw_session/state.json`. TRW's login form asks to verify
+a human, so only you can make one. It lasts for months; once it expires, scrapes fail with a message
+saying so.
+
+1. Run `python -m scripts.trw_login` on a machine with Chrome.
+2. Log in, wait for the signal channel to load, and close the window.
+3. Copy the saved file to the bot's `.trw_session/`. No restart is needed.
+
+The file grants access to the account, so treat it like a password.
+
+### Long and short books
+
+A signal can list its positions under `RSPS Long Signal` and `RSPS Short Signal`. Their weights are
+taken as written, and whatever the two leave over goes to USDC: 10% long and 5% short is 85% USDC.
+Only books above 100% together are scaled down.
+
+The signal is rejected when a line can't be read, when a book doesn't add up to the gross it states,
+when a coin is in both books, or when the net section below them lists positions.
 
 ### Shorts in signals
 
