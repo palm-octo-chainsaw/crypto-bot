@@ -7,9 +7,9 @@ from data.trading import (
 )
 from data.database import Fee, record_snapshot, record_trade, get_latest_signal_id, get_latest_allocations
 from data.hyperliquid_account import UNIFIED, UnsupportedAccountMode, perp_coin
-from data.hyperliquid_book import OIL_NAMES, account_state, execute_legs, mid_price, open_perps
+from data.hyperliquid_book import OIL_NAMES, account_state, execute_legs, mid_price, open_perps, perp_symbol
 from data.longs import plan_longs
-from data.shorts import held_shorts, plan_shorts, short_symbol
+from data.shorts import held_shorts, plan_shorts
 from summary import Summary
 from data.balance import Balance
 import constants
@@ -233,7 +233,7 @@ class Portfolio:
             return
         try:
             exchange = create_hyperliquid(HYPERLIQUID_ACCOUNT_ADDRESS, HYPERLIQUID_PRIVATE_KEY)
-            symbols = {coin: short_symbol(exchange, coin) for coin in shorts}
+            symbols = {coin: perp_symbol(exchange, coin) for coin in shorts}
             held_usd = self._held_shorts_usd(exchange, symbols)
         except Exception as err:
             logger.exception("Could not read Hyperliquid shorts: %s", err)
@@ -298,8 +298,7 @@ class Portfolio:
             if price is None:
                 raise ValueError(f"no price on Hyperliquid for {symbol}")
             info = exchange.markets[symbol].get("info") or {}
-            name = (coins.get(symbol) or OIL_NAMES.get(symbol)
-                    or perp_coin(info.get("name") or symbol.split("/")[0])[0])
+            name = coins.get(symbol) or perp_coin(info.get("name") or symbol.split("/")[0])[0]
             held[name] = contracts * price
         return held
 

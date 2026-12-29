@@ -12,8 +12,7 @@ import portfolio as pf
 import utils.command_handlers as ch
 from data.balance import Balance
 from data.hyperliquid_book import execute_legs, perp_symbol
-from data.longs import route
-from data.shorts import plan_shorts, short_symbol
+from data.shorts import plan_shorts
 
 
 def _market(mid, min_cost=10.0):
@@ -561,6 +560,7 @@ WTI, BRENT = "XYZ-CL/USDC:USDC", "XYZ-BRENTOIL/USDC:USDC"
 
 def _oil_exchange(*positions):
     markets = {"SOL/USDC:USDC": _market(100.0), WTI: _market(80.0), BRENT: _market(90.0)}
+    markets[WTI]["info"]["name"], markets[BRENT]["info"]["name"] = "xyz:CL", "xyz:BRENTOIL"
     return FakePerpExchange(markets=markets, positions=list(positions))
 
 
@@ -574,16 +574,10 @@ def test_oil_is_shorted_beside_the_coins():
     assert (WTI, 1, {"marginMode": "cross"}) in ex.leverage
 
 
-@pytest.mark.parametrize("coin, symbol", [
-    ("WTI OIL", WTI), ("WTI", WTI), ("BRENT OIL", BRENT), ("BRENT CRUDE", BRENT),
-    ("OIL", None),  # does not say which
-])
-def test_oil_is_found_by_the_crude_it_names(coin, symbol):
-    assert short_symbol(_oil_exchange(), coin) == symbol
-
-
-def test_oil_is_skipped_when_trade_xyz_does_not_list_it():
-    assert short_symbol(FakePerpExchange(), "WTI OIL") is None
+def test_oil_with_no_perp_is_skipped():
+    assert perp_symbol(_oil_exchange(), "BRENT OIL") == BRENT
+    assert perp_symbol(_oil_exchange(), "OIL") is None, "does not say which"
+    assert perp_symbol(FakePerpExchange(), "WTI OIL") is None, "not listed there"
 
 
 def test_an_open_oil_short_is_adjusted_not_opened_again():
@@ -603,10 +597,6 @@ def test_a_dropped_oil_short_is_covered_in_full():
     assert _legs(covers) == {WTI: (0.1, 80.0)}
     assert covers[0].closes
     assert opens == []
-
-
-def test_an_oil_long_is_not_traded():
-    assert route(_oil_exchange(), "WTI OIL") is None
 
 
 def test_check_names_oil_as_the_signal_does(shorts_portfolio, monkeypatch):

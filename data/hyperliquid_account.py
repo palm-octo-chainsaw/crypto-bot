@@ -57,31 +57,39 @@ def free_margin(mode: str, perp_state: dict, spot_state: dict) -> float:
 SPOT_TOKENS = {"UBTC": "BTC", "UETH": "ETH", "USOL": "SOL", "HYPE": "HYPE"}
 # Perps quoted per thousand units are named with a lower-case k (kSHIB).
 THOUSAND_PREFIX = "k"
+# Oil is listed not by Hyperliquid itself but by trade.xyz, an exchange that runs on it
+# and is margined from the same USDC. Hyperliquid answers for one exchange at a time, its
+# own unless another is named, so oil's prices and positions have to be asked for apart.
+OIL_EXCHANGE = "xyz"
+OIL_PERPS = {"xyz:CL": "WTI OIL", "xyz:BRENTOIL": "BRENT OIL"}
 
 
 def perp_coin(name: str) -> tuple[str, float]:
     """(coin, units per contract) for a perp's name."""
     if name.startswith(THOUSAND_PREFIX) and name[1:].isupper():
         return name[1:], 1_000.0
-    return name, 1.0
+    return OIL_PERPS.get(name, name), 1.0
 
 
-def holdings(mode: str, perp_state: dict, spot_state: dict) -> dict[str, float]:
+def holdings(mode: str, perp_state: dict, spot_state: dict, oil_state: dict) -> dict[str, float]:
     """The account as {coin: amount}: spot tokens plus long perps, the rest in USDC.
 
     A long perp counts as the coin it tracks, and its notional comes out of the
     USDC, so the coins and the USDC add up to the account's equity. A short is
     left in the USDC: its weight is held there, and the shorts are sized from the
-    signal, not from these holdings.
+    signal, not from these holdings. `oil_state` is the perp state on the exchange
+    oil trades on; whatever else is held there is not the bot's, and stays in the USDC.
     """
     held: dict[str, float] = {}
     for entry in spot_state.get("balances") or []:
         coin = SPOT_TOKENS.get(entry.get("coin"))
         if coin:
             held[coin] = held.get(coin, 0.0) + float(entry.get("total") or 0.0)
+    positions = [asset.get("position") or {} for asset in perp_state.get("assetPositions") or []]
+    positions += [asset["position"] for asset in oil_state.get("assetPositions") or []
+                  if asset["position"]["coin"] in OIL_PERPS]
     long_usd = 0.0
-    for asset in perp_state.get("assetPositions") or []:
-        position = asset.get("position") or {}
+    for position in positions:
         size = float(position.get("szi") or 0.0)
         if size <= 0:
             continue

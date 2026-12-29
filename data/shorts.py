@@ -9,7 +9,7 @@ portfolio, and only the difference from what Hyperliquid already holds is traded
 import logging
 
 from constants import MIN_TRADE_USD
-from data.hyperliquid_book import OIL_PERPS, STABLE, Leg, mid_price, open_perps, perp_symbol
+from data.hyperliquid_book import STABLE, Leg, mid_price, open_perps, perp_symbol
 from data.trading import effective_min_usd
 
 logger = logging.getLogger(__name__)
@@ -17,16 +17,6 @@ logger = logging.getLogger(__name__)
 # A position worth less than this is closed outright rather than trimmed toward
 # a target too small for any order Hyperliquid accepts.
 CLOSED_USD = 0.01
-
-
-def short_symbol(exchange, coin: str) -> str | None:
-    """The perp a short in `coin` is held on, or None when there is none.
-
-    Oil is found here and not by perp_symbol(), which longs use too: the holdings are
-    read from Hyperliquid's own perps, so an oil long would be bought again every time.
-    """
-    oil = OIL_PERPS.get(coin.partition(" ")[0])
-    return oil if oil in exchange.markets else perp_symbol(exchange, coin)
 
 
 def held_shorts(exchange) -> dict[str, float]:
@@ -58,7 +48,7 @@ def plan_shorts(exchange, shorts: dict[str, float], book_usd: float) -> tuple[li
     skipped = []
     target_usd = {}
     for coin, pct in shorts.items():
-        symbol = short_symbol(exchange, coin)
+        symbol = perp_symbol(exchange, coin)
         if symbol is None:
             logger.warning("No Hyperliquid perp for %s — its short is held in %s", coin, STABLE)
             skipped.append(_short(coin, "sell", 0.0, 0.0).result(skipped=True))

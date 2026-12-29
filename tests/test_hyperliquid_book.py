@@ -16,6 +16,9 @@ from data.hyperliquid_book import execute_legs
 from data.longs import plan_longs, route
 
 
+WTI = "XYZ-CL/USDC:USDC"
+
+
 def _market(mid, min_cost=10.0):
     return {"info": {"midPx": str(mid), "markPx": str(mid)}, "limits": {"cost": {"min": min_cost}}}
 
@@ -30,6 +33,7 @@ class FakeHyperliquid:
             "SUI/USDC:USDC": _market(2.0),
             "SOL/USDC:USDC": _market(100.0),
             "KSHIB/USDC:USDC": _market(0.01),
+            WTI: _market(80.0),
         }
         self.positions = positions or []
         self.spot = spot or {}
@@ -38,8 +42,9 @@ class FakeHyperliquid:
         self.orders = []
         self.leverage = []
 
-    def fetch_positions(self):
-        return self.positions
+    def fetch_positions(self, symbols=None):
+        """Like Hyperliquid, leaves oil's positions out unless asked for them by name."""
+        return [p for p in self.positions if (p["symbol"] in symbols if symbols else p["symbol"] != WTI)]
 
     def public_post_info(self, request):
         balances = [{"coin": "USDC", "total": str(self.free_usdc + 500.0), "hold": "500.0"}]
@@ -235,7 +240,7 @@ def test_holdings_count_spot_tokens_and_long_perps_and_leave_shorts_in_usdc():
         {"position": {"coin": "ETH", "szi": "-0.05", "positionValue": "100.0"}},
     ]}
 
-    held = holdings("unifiedAccount", perp, spot)
+    held = holdings("unifiedAccount", perp, spot, {})
 
     assert held == pytest.approx({"BTC": 0.01, "SUI": 100.0, "SHIB": 5_000_000.0, "USDC": 750.0})
 
@@ -343,7 +348,7 @@ def hl_portfolio(monkeypatch, on_hyperliquid):
     p.balance.degraded = set()
     p.recorded = recorded
     monkeypatch.setattr(p, "update_portfolio", lambda: None)
-    prices = {"BTC": 100_000.0, "SUI": 2.0, "USDC": 1.0}
+    prices = {"BTC": 100_000.0, "SUI": 2.0, "USDC": 1.0, "WTI OIL": 80.0}
     monkeypatch.setattr(p, "fetch_live_data", lambda: (
         prices, {s: a * prices[s] for s, a in p.holdings.items()}, 10_000.0))
     monkeypatch.setattr(pf, "REBALANCE_RESERVE_PCT", 0.0)
@@ -403,3 +408,91 @@ def test_a_unified_account_answered_as_raw_json_text_is_unified():
 
     assert book.account_state(ex)[0] == "unifiedAccount"
     assert book.free_margin(ex) == pytest.approx(1_000.0)
+
+
+# --- oil, which trades on an exchange of its own ---------------------------
+
+def test_an_oil_long_is_bought_trimmed_and_closed_as_a_perp():
+    ex = FakeHyperliquid(positions=[_position(WTI, "long", 10.0)])
+    prices = {"WTI OIL": 80.0}
+
+    _, buys, _ = plan_longs(ex, {}, {"WTI OIL": 2.0}, prices, set())
+    trims, _, _ = plan_longs(ex, {"WTI OIL": 4.0}, {}, prices, set())
+    closes, _, _ = plan_longs(ex, {"WTI OIL": 9.9}, {}, prices, {"WTI OIL"})
+
+    assert [(leg.symbol, leg.side, leg.contracts, leg.reduce_only) for leg in buys + trims + closes] == [
+        (WTI, "buy", 2.0, False), (WTI, "sell", 4.0, True), (WTI, "sell", 10.0, True)]
+
+
+def test_holdings_count_an_oil_long_and_nothing_else_on_its_exchange():
+    spot = {"balances": [{"coin": "USDC", "total": "1000.0", "hold": "300.0"}]}
+    oil = {"assetPositions": [
+        {"position": {"coin": "xyz:CL", "szi": "2.5", "positionValue": "200.0"}},
+        {"position": {"coin": "xyz:BRENTOIL", "szi": "-1.0", "positionValue": "90.0"}},
+        {"position": {"coin": "xyz:TSLA", "szi": "3.0", "positionValue": "900.0"}},
+    ]}
+
+    assert holdings("unifiedAccount", {}, spot, oil) == pytest.approx({"WTI OIL": 2.5, "USDC": 800.0})
+
+
+@pytest.mark.parametrize("tracked, asked, wti, usdc", [
+    ({"WTI OIL"}, [None, "xyz"], 2.5, 300.0),
+    (set(), [None], None, 500.0),  # an outage there cannot stop a book without oil
+])
+def test_oil_positions_are_read_only_while_oil_is_tracked(monkeypatch, on_hyperliquid, tracked, asked, wti, usdc):
+    monkeypatch.setattr(balance_module, "HYPERLIQUID_ACCOUNT_ADDRESS", "0xabc")
+    exchanges = []
+
+    def post(url, json, timeout):
+        if json["type"] != "clearinghouseState":
+            return FakeResponse({
+                "userAbstraction": "unifiedAccount",
+                "spotClearinghouseState": {"balances": [{"coin": "USDC", "total": "500.0", "hold": "200.0"}]},
+            }[json["type"]])
+        exchanges.append(json.get("dex"))
+        oil = {"position": {"coin": "xyz:CL", "szi": "2.5", "positionValue": "200.0"}}
+        return FakeResponse({"assetPositions": [oil] if json.get("dex") else []})
+    monkeypatch.setattr(balance_module.requests, "post", post)
+    b = Balance.__new__(Balance)
+    b._degraded = set()
+    b._extra_symbols = frozenset(tracked)
+
+    held = b.get_venue_balances()["hyperliquid"]
+
+    assert exchanges == asked
+    assert (held.get("WTI OIL"), held["USDC"]) == (wti, usdc)
+
+
+def test_oil_is_priced_on_the_exchange_it_trades_on(monkeypatch, on_hyperliquid):
+    exchanges = []
+
+    def post(url, json, timeout):
+        exchanges.append(json.get("dex"))
+        return FakeResponse({"xyz:CL": "80.5"} if json.get("dex") else {"BTC": "100000.0"})
+    monkeypatch.setattr(prices_module.requests, "post", post)
+
+    assert prices_module.fetch_prices(["BTC"]) == {"BTC": 100_000.0}
+    assert exchanges == [None]
+    assert prices_module.fetch_prices(["BTC", "WTI OIL"]) == {"BTC": 100_000.0, "WTI OIL": 80.5}
+    assert exchanges == [None, None, "xyz"]
+    assert prices_module.hyperliquid_lists("WTI OIL") is True
+    assert prices_module.hyperliquid_lists("BRENT OIL") is False
+
+
+@pytest.mark.parametrize("side, held, signal, orders", [
+    ("short", 0.0, {"WTI OIL": 20.0}, [("buy", 10.0, {"reduceOnly": True}), ("buy", 25.0, {})]),
+    ("long", 10.0, {"WTI OIL": -20.0}, [("sell", 10.0, {"reduceOnly": True}), ("sell", 25.0, {})]),
+    ("long", 25.0, {"WTI OIL": 20.0}, []),
+])
+def test_oil_that_changes_side_is_closed_before_it_opens(hl_portfolio, monkeypatch, side, held, signal, orders):
+    """A held short is no holding: its weight is in the USDC."""
+    ex = FakeHyperliquid(positions=[_position(WTI, side, held or 10.0)])
+    monkeypatch.setattr(pf, "create_hyperliquid", lambda *a: ex)
+    monkeypatch.setattr(pf, "get_latest_allocations", lambda: {"USDC": 80.0, **signal})
+    hl_portfolio.holdings = {"WTI OIL": held, "USDC": 10_000.0 - held * 80.0}
+    hl_portfolio.targets = {"WTI OIL": max(signal["WTI OIL"], 0.0), "USDC": 80.0}
+
+    hl_portfolio.execute_rebalance(dry_run=False)
+
+    assert [order[1:] for order in ex.orders] == orders
+    assert {order[0] for order in ex.orders} <= {WTI}

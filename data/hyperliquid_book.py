@@ -11,6 +11,7 @@ from dataclasses import dataclass, replace
 
 from constants import MIN_TRADE_USD, SHORT_LEVERAGE
 from data import hyperliquid_account
+from data.hyperliquid_account import OIL_PERPS
 from data.trading import HYPERLIQUID_SLIPPAGE, apply_precision, effective_min_usd, place_hyperliquid_order
 
 logger = logging.getLogger(__name__)
@@ -19,10 +20,9 @@ STABLE = "USDC"
 # Hyperliquid lists a few low-priced coins per thousand units (SHIB as kSHIB).
 # ccxt upper-cases the base, so the prefix is a capital K.
 THOUSAND_PREFIX = "K"
-# Oil is listed not by Hyperliquid itself but by trade.xyz, an exchange that runs on it
-# and is margined from the same USDC. Keyed by the first word of a signal's "WTI OIL".
-OIL_PERPS = {"WTI": "XYZ-CL/USDC:USDC", "BRENT": "XYZ-BRENTOIL/USDC:USDC"}
-OIL_NAMES = {symbol: f"{crude} OIL" for crude, symbol in OIL_PERPS.items()}
+# ccxt's symbols for the oil perps, by coin and back. It writes xyz:CL as XYZ-CL.
+OIL_SYMBOLS = {coin: f"{name.upper().replace(':', '-')}/{STABLE}:{STABLE}" for name, coin in OIL_PERPS.items()}
+OIL_NAMES = {symbol: coin for coin, symbol in OIL_SYMBOLS.items()}
 # Perp longs are held unlevered: the margin is the position, as on spot.
 LONG_LEVERAGE = 1
 
@@ -65,8 +65,8 @@ class Leg:
 
 def perp_symbol(exchange, coin: str) -> str | None:
     """Hyperliquid's USDC perp for `coin`, or None when it lists none."""
-    for base in (coin, f"{THOUSAND_PREFIX}{coin}"):
-        symbol = f"{base}/{STABLE}:{STABLE}"
+    for symbol in (OIL_SYMBOLS.get(coin), f"{coin}/{STABLE}:{STABLE}",
+                   f"{THOUSAND_PREFIX}{coin}/{STABLE}:{STABLE}"):
         if symbol in exchange.markets:
             return symbol
     return None
@@ -75,10 +75,10 @@ def perp_symbol(exchange, coin: str) -> str | None:
 def open_perps(exchange) -> list[dict]:
     """The account's open perps, oil included.
 
-    Hyperliquid answers for one exchange at a time, its own unless asked, so oil is
-    asked for by name. Left out, a short in it would be opened again on every rebalance.
+    A plain read leaves oil out, and a position in it would then be opened again on
+    every rebalance.
     """
-    oil = [symbol for symbol in OIL_PERPS.values() if symbol in exchange.markets]
+    oil = [symbol for symbol in OIL_NAMES if symbol in exchange.markets]
     return exchange.fetch_positions() + (exchange.fetch_positions(oil) if oil else [])
 
 
