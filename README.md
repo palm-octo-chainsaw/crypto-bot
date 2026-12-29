@@ -270,6 +270,8 @@ after a new signal) brings the shorts on Hyperliquid perps to the latest stored 
   rebalance, like any other venue.
 - Coins Hyperliquid lists per thousand units (SHIB as kSHIB) are found automatically. A coin with
   no perp is skipped and its weight stays in USDC.
+- Oil (`WTI OIL`, `BRENT OIL`) trades on trade.xyz, an exchange that runs on Hyperliquid and is
+  margined from the same USDC, which needs a Unified account.
 - A new signal that only changes its shorts still triggers the auto-rebalance.
 - Covers go first, so the margin they release can back the opens.
 - A long perp is never covered as a short. With the book on Hyperliquid it is one of the bot's
@@ -291,7 +293,8 @@ trade the shorts.
 
 - Longs in BTC, ETH, SOL and HYPE are bought on spot (UBTC, UETH and USOL are Unit-bridged tokens).
   Every other coin has no spot book there, or one too thin to trade, and is held as a 1x cross perp
-  long, which pays funding. PAXG is a perp too, so it is no longer manual-only.
+  long, which pays funding. PAXG is a perp too, so it is no longer manual-only, and so is oil
+  (`WTI OIL`, `BRENT OIL`), on trade.xyz.
 - Holdings are the spot tokens plus the long perps, valued at Hyperliquid mids; CoinGecko is not
   used. A long perp's notional comes out of the USDC, so the coins and USDC add up to the equity.
 - Each rebalance places every sell and cover first, then the buys and opens, scaled down together

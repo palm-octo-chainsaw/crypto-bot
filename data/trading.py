@@ -3,6 +3,8 @@
 import logging
 import ccxt
 
+from data.hyperliquid_account import OIL_EXCHANGE
+
 logger = logging.getLogger(__name__)
 
 
@@ -41,7 +43,10 @@ def create_hyperliquid(account_address: str, agent_key: str):
         "walletAddress": account_address,
         "privateKey": agent_key,
         "enableRateLimit": True,
-        "options": {"defaultType": "swap", "defaultSlippage": HYPERLIQUID_SLIPPAGE},
+        "options": {"defaultType": "swap", "defaultSlippage": HYPERLIQUID_SLIPPAGE,
+                    # Of the exchanges others run on Hyperliquid, only the one oil trades on.
+                    # ccxt would load nine, and fail whenever one of them can't be read.
+                    "fetchMarkets": {"hip3": {"dexes": [OIL_EXCHANGE]}}},
     })
     exchange.load_markets()
     return exchange

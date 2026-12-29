@@ -4,7 +4,7 @@ from requests import RequestException
 
 import constants
 from constants import COINGECKO_IDS, CRYPTO_PRICES_URL
-from data.hyperliquid_account import THOUSAND_PREFIX
+from data.hyperliquid_account import OIL_EXCHANGE, OIL_PERPS, THOUSAND_PREFIX
 
 
 logger = logging.getLogger(__name__)
@@ -23,7 +23,8 @@ class PriceRateLimitError(PriceFetchError):
 # their price comes from — the same market the bot would trade them on.
 BINANCE_API_URL = "https://api.binance.com/api/v3"
 BINANCE_QUOTE = "USDC"
-INVALID_SYMBOL = -1121
+# How Binance turns down a symbol it does not list, and one it never could ("WTI OILUSDC").
+INVALID_SYMBOL, ILLEGAL_CHARACTERS = -1121, -1100
 
 
 def binance_lists_spot_pair(base: str, quote: str = BINANCE_QUOTE) -> bool | None:
@@ -35,7 +36,7 @@ def binance_lists_spot_pair(base: str, quote: str = BINANCE_QUOTE) -> bool | Non
     except (RequestException, ValueError) as error:
         logger.warning("Binance listing check for %s/%s failed: %s", base, quote, error)
         return None
-    if response.status_code == 400 and payload.get("code") == INVALID_SYMBOL:
+    if response.status_code == 400 and payload.get("code") in (INVALID_SYMBOL, ILLEGAL_CHARACTERS):
         return False
     if response.status_code != 200:
         logger.warning("Binance listing check for %s/%s returned HTTP %s: %s",
@@ -48,11 +49,22 @@ def binance_lists_spot_pair(base: str, quote: str = BINANCE_QUOTE) -> bool | Non
 HYPERLIQUID_INFO_URL = "https://api.hyperliquid.xyz/info"
 
 
-def _hyperliquid_mids() -> dict[str, str]:
-    """Mid price of every Hyperliquid market, perps keyed by coin name."""
-    response = requests.post(HYPERLIQUID_INFO_URL, json={"type": "allMids"}, timeout=10)
+def _all_mids(**params) -> dict[str, str]:
+    response = requests.post(HYPERLIQUID_INFO_URL, json={"type": "allMids", **params}, timeout=10)
     response.raise_for_status()
     return response.json()
+
+
+def _hyperliquid_mids(symbols: list[str]) -> dict[str, str]:
+    """Mid price of every Hyperliquid market, perps keyed by coin name.
+
+    Oil trades on an exchange of its own, asked only when `symbols` has any.
+    """
+    mids = _all_mids()
+    if not set(symbols).isdisjoint(OIL_PERPS.values()):
+        oil = _all_mids(dex=OIL_EXCHANGE)
+        mids.update({coin: oil[name] for name, coin in OIL_PERPS.items() if name in oil})
+    return mids
 
 
 def _perp_price(mids: dict, symbol: str) -> float | None:
@@ -67,7 +79,7 @@ def _perp_price(mids: dict, symbol: str) -> float | None:
 def hyperliquid_lists(symbol: str) -> bool | None:
     """Whether Hyperliquid lists a perp on `symbol`; None when it could not say."""
     try:
-        return _perp_price(_hyperliquid_mids(), symbol) is not None
+        return _perp_price(_hyperliquid_mids([symbol]), symbol) is not None
     except (RequestException, ValueError) as error:
         logger.warning("Hyperliquid listing check for %s failed: %s", symbol, error)
         return None
@@ -80,7 +92,7 @@ def _fetch_hyperliquid_prices(symbols: list[str]) -> dict[str, float]:
     few basis points, and every coin the bot holds has a perp but not a spot book.
     """
     try:
-        mids = _hyperliquid_mids()
+        mids = _hyperliquid_mids(symbols)
     except (RequestException, ValueError) as error:
         logger.exception("Error fetching Hyperliquid prices")
         raise PriceFetchError(f"Hyperliquid price request failed: {error}") from error

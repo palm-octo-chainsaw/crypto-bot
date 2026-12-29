@@ -9,7 +9,7 @@ portfolio, and only the difference from what Hyperliquid already holds is traded
 import logging
 
 from constants import MIN_TRADE_USD
-from data.hyperliquid_book import STABLE, Leg, mid_price, perp_symbol
+from data.hyperliquid_book import STABLE, Leg, mid_price, open_perps, perp_symbol
 from data.trading import effective_min_usd
 
 logger = logging.getLogger(__name__)
@@ -26,7 +26,7 @@ def held_shorts(exchange) -> dict[str, float]:
     placed by hand, and neither is a short to cover.
     """
     held = {}
-    for position in exchange.fetch_positions():
+    for position in open_perps(exchange):
         contracts = float(position.get("contracts") or 0)
         if contracts and position.get("side") == "short":
             held[position["symbol"]] = contracts

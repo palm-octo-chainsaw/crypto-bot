@@ -12,7 +12,7 @@ from dataclasses import replace
 
 from constants import MIN_TRADE_USD
 from data.hyperliquid_account import SPOT_TOKENS
-from data.hyperliquid_book import STABLE, Leg, mid_price, perp_symbol
+from data.hyperliquid_book import STABLE, Leg, mid_price, open_perps, perp_symbol
 from data.trading import effective_min_usd
 
 logger = logging.getLogger(__name__)
@@ -42,7 +42,7 @@ def _held_spot(exchange) -> dict[str, float]:
 
 def _held_perp_longs(exchange) -> dict[str, float]:
     """Open perp longs as {symbol: contracts}."""
-    return {p["symbol"]: float(p["contracts"]) for p in exchange.fetch_positions()
+    return {p["symbol"]: float(p["contracts"]) for p in open_perps(exchange)
             if p.get("side") == "long" and float(p.get("contracts") or 0)}
 
 

@@ -13,6 +13,7 @@ from constants import (
 )
 from data.prices import binance_lists_spot_pair, hyperliquid_lists
 from data import hyperliquid_account
+from data.hyperliquid_account import OIL_EXCHANGE, OIL_PERPS
 
 logger = logging.getLogger(__name__)
 
@@ -307,10 +308,10 @@ class Balance:
             self._mark_degraded(self.KRAKEN)
             return {}
 
-    def _hyperliquid_info(self, request_type: str) -> dict:
+    def _hyperliquid_info(self, request_type: str, **params) -> dict:
         response = requests.post(
             self.HYPERLIQUID_INFO_URL,
-            json={"type": request_type, "user": HYPERLIQUID_ACCOUNT_ADDRESS},
+            json={"type": request_type, "user": HYPERLIQUID_ACCOUNT_ADDRESS, **params},
             timeout=self.HTTP_TIMEOUT_SECONDS,
         )
         response.raise_for_status()
@@ -322,6 +323,13 @@ class Balance:
                 self._hyperliquid_info("clearinghouseState"),
                 self._hyperliquid_info("spotClearinghouseState"))
 
+    def _oil_state(self) -> dict:
+        """The perp state on the exchange oil trades on, or nothing while no oil is tracked:
+        an outage there should not stop a book that holds none."""
+        if self._extra_symbols.isdisjoint(OIL_PERPS.values()):
+            return {}
+        return self._hyperliquid_info("clearinghouseState", dex=OIL_EXCHANGE)
+
     def _hyperliquid_holdings(self) -> dict[str, float]:
         """The whole book, when it lives on Hyperliquid: every tracked symbol, held or not."""
         symbols = (*self.TRACKED_SYMBOLS, *sorted(self._extra_symbols))
@@ -330,7 +338,7 @@ class Balance:
             self._mark_degraded(self.HYPERLIQUID)
             return dict.fromkeys(symbols, 0.0)
         try:
-            held = hyperliquid_account.holdings(*self._hyperliquid_state())
+            held = hyperliquid_account.holdings(*self._hyperliquid_state(), self._oil_state())
         except Exception:
             logger.exception("Error fetching balances from Hyperliquid")
             self._mark_degraded(self.HYPERLIQUID)

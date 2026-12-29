@@ -92,6 +92,8 @@ def test_fetch_prices_raises_on_unmapped_symbol_binance_cannot_price(monkeypatch
     (FakeResponse({"symbols": [{"status": "TRADING", "isSpotTradingAllowed": True}]}), True),
     (FakeResponse({"symbols": [{"status": "BREAK", "isSpotTradingAllowed": True}]}), False),
     (FakeResponse({"code": -1121, "msg": "Invalid symbol."}, status_code=400), False),
+    # What it answers for a name of two words, "WTI OIL".
+    (FakeResponse({"code": -1100, "msg": "Illegal characters found in parameter 'symbol'"}, status_code=400), False),
     (FakeResponse({"code": -1003, "msg": "Too many requests."}, status_code=429), None),
 ])
 def test_binance_lists_spot_pair(monkeypatch, response, expected):
