@@ -4,14 +4,14 @@ TRW's login form carries a "Verify you are human" check, so a person has to
 complete it, in a browser that nothing is automating. Once that window is closed,
 the session is read from its profile and the bot reuses it until TRW expires it.
 
-    python -m scripts.trw_login [output.json]
+    python -m scripts.trw_login
 """
 
 import asyncio
+import json
 import os
 import shutil
 import subprocess
-import sys
 
 from playwright.async_api import async_playwright
 
@@ -21,7 +21,7 @@ from data.scraper import BROWSER_CONTEXT, SESSION_DIR, _is_logged_out, _wait_for
 CHROME = os.getenv("CHROME_BIN", "google-chrome-stable")
 SESSION_PATH = os.path.abspath(SESSION_DIR)
 PROFILE_DIR = os.path.join(SESSION_PATH, "login-profile")
-DEFAULT_OUTPUT = os.path.join(SESSION_PATH, "state.json")
+SESSION_FILE = os.path.join(SESSION_PATH, "state.json")
 
 
 def log_in_by_hand(profile: str) -> None:
@@ -37,8 +37,8 @@ def log_in_by_hand(profile: str) -> None:
     )
 
 
-async def save_session(profile: str, output: str) -> None:
-    """Write the profile's session to `output`, once it is seen to open the channel."""
+async def read_session(profile: str) -> dict:
+    """The profile's session, once it is seen to open the channel."""
     async with async_playwright() as p:
         context = await p.chromium.launch_persistent_context(
             profile, executable_path=shutil.which(CHROME), headless=True, **BROWSER_CONTEXT)
@@ -48,23 +48,26 @@ async def save_session(profile: str, output: str) -> None:
             await _wait_for_channel_or_login(page)
             if await _is_logged_out(page):
                 raise SystemExit("Not logged in, so no session was saved. Run this again to retry.")
-
-            os.makedirs(os.path.dirname(os.path.abspath(output)), exist_ok=True)
-            # The file grants access to the account, so only its owner may read it.
-            os.close(os.open(output, os.O_CREAT | os.O_WRONLY, 0o600))
-            os.chmod(output, 0o600)
-            await context.storage_state(path=output)
+            return await context.storage_state()
         finally:
             await context.close()
+
+
+def save_session(session: dict, output: str) -> None:
+    """Write the session for only its owner to read, since it grants access to the account."""
+    os.makedirs(os.path.dirname(output), exist_ok=True)
+    with open(output, "w", opener=lambda path, flags: os.open(path, flags, 0o600)) as file:
+        os.chmod(output, 0o600)  # a file that was already there keeps its old mode
+        json.dump(session, file)
     print(f"Session saved to {output}", flush=True)
 
 
-def main(output: str = DEFAULT_OUTPUT, profile: str = PROFILE_DIR) -> None:
-    log_in_by_hand(profile)
-    asyncio.run(save_session(profile, output))
+def main() -> None:
+    log_in_by_hand(PROFILE_DIR)
+    save_session(asyncio.run(read_session(PROFILE_DIR)), SESSION_FILE)
     # Holds the same login as the saved file, and is only needed to produce it.
-    shutil.rmtree(profile)
+    shutil.rmtree(PROFILE_DIR)
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:2])
+    main()

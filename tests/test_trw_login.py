@@ -19,9 +19,8 @@ class FakeContext:
     async def new_page(self):
         return FakePage()
 
-    async def storage_state(self, path):
-        with open(path, "w") as file:
-            file.write('{"cookies": []}')
+    async def storage_state(self):
+        return {"cookies": []}
 
     async def close(self):
         self.closed = True
@@ -70,28 +69,50 @@ def _logged_out(monkeypatch, value):
     monkeypatch.setattr(login, "_is_logged_out", check)
 
 
-def test_main_saves_the_session_for_its_owner_only(chrome, playwright, monkeypatch, tmp_path):
-    _logged_out(monkeypatch, False)
-    profile, output = tmp_path / "profile", tmp_path / "session" / "state.json"
+@pytest.fixture
+def paths(monkeypatch, tmp_path):
+    """(profile, session file), neither of them there yet."""
+    profile, session = tmp_path / "profile", tmp_path / "session" / "state.json"
+    monkeypatch.setattr(login, "PROFILE_DIR", str(profile))
+    monkeypatch.setattr(login, "SESSION_FILE", str(session))
+    return profile, session
 
-    login.main(str(output), str(profile))
+
+def test_main_saves_the_session_for_its_owner_only(chrome, playwright, monkeypatch, paths):
+    _logged_out(monkeypatch, False)
+    profile, session = paths
+
+    login.main()
 
     assert f"--user-data-dir={profile}" in chrome[0]
     assert chrome[0][-1] == login.TRW_SIGNAL_URL
     assert playwright.profile == str(profile)
-    assert output.read_text() == '{"cookies": []}'
-    assert stat.S_IMODE(os.stat(output).st_mode) == 0o600
+    assert session.read_text() == '{"cookies": []}'
+    assert stat.S_IMODE(os.stat(session).st_mode) == 0o600
     assert not profile.exists(), "the profile holds the same login"
     assert playwright.context.closed
 
 
-def test_main_saves_nothing_when_nobody_logged_in(chrome, playwright, monkeypatch, tmp_path):
+def test_main_replaces_an_expired_session_others_could_read(chrome, playwright, monkeypatch, paths):
+    _logged_out(monkeypatch, False)
+    session = paths[1]
+    session.parent.mkdir()
+    session.write_text('{"cookies": ["expired"], "origins": []}')
+    session.chmod(0o644)
+
+    login.main()
+
+    assert session.read_text() == '{"cookies": []}'
+    assert stat.S_IMODE(os.stat(session).st_mode) == 0o600
+
+
+def test_main_saves_nothing_when_nobody_logged_in(chrome, playwright, monkeypatch, paths):
     _logged_out(monkeypatch, True)
-    profile, output = tmp_path / "profile", tmp_path / "state.json"
+    profile, session = paths
 
     with pytest.raises(SystemExit, match="Not logged in"):
-        login.main(str(output), str(profile))
+        login.main()
 
-    assert not output.exists()
+    assert not session.exists()
     assert profile.exists(), "kept, so a second run picks up where this one stopped"
     assert playwright.context.closed

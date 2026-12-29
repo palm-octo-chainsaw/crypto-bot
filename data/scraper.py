@@ -17,15 +17,18 @@ SIGNAL_MARKER = "rsps signal"
 # How a message is recognised as a signal. Since 2026-12-28 it titles a long and a
 # short book apart: "RSPS Long Signal", "RSPS Short Signal", then what they net to.
 SIGNAL_TITLE = re.compile(r"\brsps\s+(?:(?P<side>long|short)\s+)?signal\b", re.IGNORECASE)
+LONG_BOOK, SHORT_BOOK, NET_BOOK = "rsps long", "rsps short", "net rsps"
 BOOK_TITLE = re.compile(
-    r"^\W*(?P<book>net rsps|rsps long|rsps short) signal\s*:\W*$", re.IGNORECASE | re.MULTILINE)
+    rf"^\W*(?P<book>{NET_BOOK}|{LONG_BOOK}|{SHORT_BOOK}) signal\s*:\W*$", re.IGNORECASE | re.MULTILINE)
 SIGNAL_END = re.compile(r"Executive Summary|Associated Data", re.IGNORECASE)
 # One whole line of a book, "2.7% WTI OIL": the name may be several words. It ends
 # up in Telegram messages sent as Markdown, which an underscore would break.
 BOOK_LINE = re.compile(
-    r"\W*?(?P<sign>[-−])?(?P<pct>\d*\.?\d+)% (?P<name>[A-Za-z0-9][A-Za-z0-9 &/.-]*?)\W*")
+    r"\W*?(?P<sign>[-−])?(?P<pct>\d+(?:\.\d+)?|\.\d+)% "
+    r"(?P<name>[A-Za-z0-9]+(?:[ &/.-]+[A-Za-z0-9]+)*)\W*")
 # What a book states it adds up to: "Gross long: 10.0%".
-BOOK_TOTAL = re.compile(r"\W*(?:gross|total)\b(?P<label>[^%\d]*)(?P<pct>\d*\.?\d+)%\W*", re.IGNORECASE)
+BOOK_TOTAL = re.compile(
+    r"\W*(?:gross|total)\b(?P<label>[^%\d]*?)(?P<pct>\d+(?:\.\d+)?|\.\d+)%\W*", re.IGNORECASE)
 EMPTY_BOOK = re.compile(r"\b(?:no|none|flat|cash)\b", re.IGNORECASE)
 # A sign attached to the number ("-10% SOL") marks a short; a bullet ("- 40% BTC")
 # is kept apart from it by its space. A direction word between the percentage and
@@ -230,14 +233,14 @@ def _parse_split_signal(text: str) -> dict[str, float]:
     several times the size called for.
     """
     books = _split_books(text)
-    if not {"rsps long", "rsps short"} <= books.keys():
+    if not {LONG_BOOK, SHORT_BOOK} <= books.keys():
         raise AmbiguousSignalError("Can't find both the long and the short book of the signal")
-    if "%" in books.get("net rsps", ""):
+    if "%" in books.get(NET_BOOK, ""):
         # Not seen yet, so whether it lists the whole book or only the overlap is a guess.
-        raise AmbiguousSignalError(f"Signal nets its books: {books['net rsps'].strip()!r}")
+        raise AmbiguousSignalError(f"Signal nets its books: {books[NET_BOOK].strip()!r}")
 
-    longs = _read_book("long", books["rsps long"])
-    shorts = _read_book("short", books["rsps short"])
+    longs = _read_book("long", books[LONG_BOOK])
+    shorts = _read_book("short", books[SHORT_BOOK])
     # The cash is whatever the positions leave over, whether it is listed or not.
     longs.pop(STABLE, None)
     shorts.pop(STABLE, None)
@@ -259,7 +262,7 @@ def _split_books(text: str) -> dict[str, str]:
     """The text under each of the signal's titles, keyed by the title."""
     titles = list(BOOK_TITLE.finditer(text))
     # A correction quotes the signal it replaces above its own, so the last one counts.
-    first = max((i for i, title in enumerate(titles) if title.group("book").lower() == "rsps long"),
+    first = max((i for i, title in enumerate(titles) if title.group("book").lower() == LONG_BOOK),
                 default=len(titles))
     titles = titles[first:]
     ends = [title.start() for title in titles[1:]] + [len(text)]

@@ -82,6 +82,13 @@ def test_a_line_may_repeat_the_side_of_its_book():
     assert parse_signal(text) == {"BTC": 10.0, "WTI OIL": -5.0, "SOL": -2.0, "ENA": 0.0, "USDC": 83.0}
 
 
+@pytest.mark.parametrize("line, weight", [
+    (".5% BTC", 0.5), ("6% BTC", 6.0), ("- **6.05% BTC** \N{LARGE ORANGE CIRCLE}", 6.05)])
+def test_the_forms_a_percentage_takes(line, weight):
+    text = f"RSPS Long Signal:\n{line}\nGross long: {weight}%\n{FLAT_SHORTS}"
+    assert parse_signal(text)["BTC"] == weight
+
+
 def test_books_over_a_full_portfolio_are_scaled_down():
     text = "RSPS Long Signal:\n150% BTC\nRSPS Short Signal:\n50% SOL"
     assert parse_signal(text) == {"BTC": 75.0, "SOL": -25.0, "USDC": 0.0}
@@ -107,9 +114,10 @@ def test_a_correction_is_read_below_the_signal_it_quotes():
     ("RSPS Long Signal:", "RSPS Long Signal, V4:"),
 ])
 def test_a_signal_that_does_not_add_up_is_refused(old, new):
-    assert old in SPLIT_SIGNAL
+    text = SPLIT_SIGNAL.replace(old, new)
+    assert text != SPLIT_SIGNAL
     with pytest.raises(AmbiguousSignalError):
-        parse_signal(SPLIT_SIGNAL.replace(old, new))
+        parse_signal(text)
 
 
 def test_a_book_without_positions_or_a_flat_note_is_refused():
