@@ -1,3 +1,5 @@
+import asyncio
+
 from telegram.ext import ApplicationBuilder, CommandHandler
 
 from constants import BOT_TOKEN, CHAT_ID, ALLOWED_USER_IDS
@@ -45,4 +47,7 @@ if __name__ == "__main__":
         heartbeat, interval=HEARTBEAT_INTERVAL_SECONDS, first=0, name=HEARTBEAT_JOB_NAME
     )
 
+    # run_polling() takes the thread's event loop, and since Python 3.14 there is none
+    # until someone sets it.
+    asyncio.set_event_loop(asyncio.new_event_loop())
     app.run_polling()
