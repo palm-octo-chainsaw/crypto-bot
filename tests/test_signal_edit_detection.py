@@ -220,7 +220,7 @@ async def test_fetch_signal_reports_unchanged_without_timestamp(monkeypatch, fak
 
 @pytest.mark.asyncio
 async def test_poll_signal_skips_rebalance_when_within_drift(monkeypatch, fake_context):
-    """New signal applied but portfolio already within 3% drift → no rebalance."""
+    """The same allocations posted again, and the portfolio within 3% of them → no rebalance."""
     new_allocs = {"BTC": 51.0, "ETH": 33.0, "USDC": 16.0}
     timestamp = "2026-04-30 00:25"
 
@@ -228,7 +228,7 @@ async def test_poll_signal_skips_rebalance_when_within_drift(monkeypatch, fake_c
         return new_allocs, timestamp
     monkeypatch.setattr(ch, "scrape_signal", fake_scrape)
     monkeypatch.setattr(ch, "get_latest_message_timestamp", lambda: "2026-04-30 00:10")
-    monkeypatch.setattr(ch, "get_latest_allocations", lambda: {"BTC": 50.0, "ETH": 33.3, "USDC": 16.7})
+    monkeypatch.setattr(ch, "get_latest_allocations", lambda: dict(new_allocs))
     monkeypatch.setattr(ch, "record_signal", lambda allocs, message_timestamp=None, pending=False: 1)
     monkeypatch.setattr(ch, "_apply_allocations", lambda allocs: None)
 

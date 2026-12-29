@@ -4,11 +4,13 @@ A failed read falls back to 0.0, which is indistinguishable from an empty accoun
 so a snapshot taken during an outage is marked partial and a rebalance is refused
 outright rather than sizing trades against holdings that look sold.
 """
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 import data.balance as balance_module
+import data.database as database
 import portfolio as pf
 from data.balance import Balance
 
@@ -92,6 +94,73 @@ def test_rebalance_proceeds_when_balances_were_read(monkeypatch):
     )
 
     assert p.execute_rebalance(dry_run=True) == "✅ Portfolio is balanced — no trades needed."
+
+
+# --- answers that leave the account out without an error -----------------------
+
+SUI_LONG = {"position": {"coin": "SUI", "szi": "500.0", "positionValue": "1000.0"}}
+SOL_SHORT = {"position": {"coin": "SOL", "szi": "-10.0", "positionValue": "1000.0"}}
+OIL_SHORT = {"position": {"coin": "xyz:CL", "szi": "-3.0", "positionValue": "240.0"}}
+
+
+@pytest.mark.parametrize("perps, oil", [([SUI_LONG], []), ([SOL_SHORT], []), ([], [OIL_SHORT])])
+def test_open_positions_without_usdc_are_a_failed_read(monkeypatch, perps, oil):
+    """Taken as it is, the account is worth nothing, and every position would be closed."""
+    monkeypatch.setattr(balance_module, "HYPERLIQUID_ACCOUNT_ADDRESS", "0xabc")
+    monkeypatch.setattr(Balance, "_hyperliquid_state", lambda self: (
+        "unifiedAccount", {"assetPositions": perps}, {"balances": []}))
+    monkeypatch.setattr(Balance, "_oil_state", lambda self: {"assetPositions": oil})
+    p = pf.Portfolio.__new__(pf.Portfolio)
+    p.balance, p.targets = Balance(), {"USDC": 100.0}
+    p.fetch_live_data = lambda: pytest.fail("must not price a portfolio it cannot read")
+
+    assert "refusing to trade" in p.execute_rebalance(dry_run=False)
+
+
+def _reading(total: float) -> pf.Portfolio:
+    """A portfolio whose account reads as worth `total`, all of it in BTC and to be sold."""
+    p = _portfolio(degraded=False)
+    p.holdings, p.targets = {"BTC": total, "USDC": 0.0}, {"BTC": 0.0, "USDC": 100.0}
+    p.fetch_live_data = lambda: ({"BTC": 1.0, "USDC": 1.0}, {"BTC": total, "USDC": 0.0}, total)
+    p._execute_hyperliquid = MagicMock(return_value=([], None))
+    p._persist_trades = MagicMock()
+    return p
+
+
+@pytest.fixture
+def last_snapshot(monkeypatch):
+    """A clean snapshot of 1000, an hour old unless the test ages it."""
+    row = {"timestamp": datetime.now(timezone.utc) - timedelta(hours=1), "total_value_usd": 1000.0}
+    monkeypatch.setattr(database, "get_latest_snapshot", lambda: row)
+    monkeypatch.setattr(pf, "has_collapsed", database.has_collapsed)
+    return row
+
+
+@pytest.mark.parametrize("total, hours, trades", [
+    (900.0, 1, True),
+    (150.0, 1, False),
+    (150.0, 49, True),  # a withdrawal, not a failed read: it must not block trading for good
+    (0.0, 49, False),
+    (-3.0, 49, False),
+])
+def test_a_total_that_cannot_be_real_is_not_traded_on(last_snapshot, total, hours, trades):
+    last_snapshot["timestamp"] = datetime.now(timezone.utc) - timedelta(hours=hours)
+    p = _reading(total)
+
+    reply = p.execute_rebalance(dry_run=False)
+
+    assert p._execute_hyperliquid.called is trades
+    assert ("refusing to trade" in reply) is not trades
+
+
+def test_the_total_is_trusted_when_the_last_snapshot_cannot_be_read(monkeypatch):
+    """The database is no reason to keep the user from trading."""
+    monkeypatch.setattr(pf, "has_collapsed", MagicMock(side_effect=RuntimeError("database down")))
+    p = _reading(900.0)
+
+    p.execute_rebalance(dry_run=False)
+
+    p._execute_hyperliquid.assert_called_once()
 
 
 # --- degraded-flag lifecycle ---------------------------------------------------

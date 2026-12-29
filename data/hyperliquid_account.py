@@ -87,6 +87,10 @@ def holdings(mode: str, perp_state: dict, spot_state: dict, oil_state: dict) -> 
     positions = [asset.get("position") or {} for asset in perp_state.get("assetPositions") or []]
     positions += [asset["position"] for asset in oil_state.get("assetPositions") or []
                   if asset["position"]["coin"] in OIL_PERPS]
+    usdc = usdc_equity(mode, perp_state, spot_state)
+    if usdc <= 0 and any(float(position.get("szi") or 0.0) for position in positions):
+        # USDC is their margin, so an answer without any leaves out part of the account.
+        raise ValueError("Hyperliquid lists open positions but no USDC behind them")
     long_usd = 0.0
     for position in positions:
         size = float(position.get("szi") or 0.0)
@@ -95,5 +99,5 @@ def holdings(mode: str, perp_state: dict, spot_state: dict, oil_state: dict) -> 
         coin, units = perp_coin(position["coin"])
         held[coin] = held.get(coin, 0.0) + size * units
         long_usd += float(position["positionValue"])
-    held["USDC"] = usdc_equity(mode, perp_state, spot_state) - long_usd
+    held["USDC"] = usdc - long_usd
     return held

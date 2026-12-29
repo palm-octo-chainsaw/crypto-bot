@@ -6,6 +6,7 @@ import pytest
 import constants
 import portfolio as pf
 from data.database import DisplayRate
+from data.prices import PriceFetchError
 
 
 def _portfolio(holdings: dict) -> pf.Portfolio:
@@ -269,6 +270,29 @@ def test_listener_flags_a_partial_snapshot_when_balances_are_degraded(monkeypatc
 
     assert "Partial snapshot — Hyperliquid balance fetch failed" in out
     assert snapshots[0]["partial"] is True
+
+
+@pytest.mark.parametrize("wanted, reported", [(0.0, {}), (5.0, {"PAXG": 5.0})])
+def test_a_delisted_coin_does_not_stop_the_other_trades(monkeypatch, wanted, reported):
+    monkeypatch.setattr("data.prices._all_mids", lambda **params: {"BTC": "50000.0"})
+    p = _portfolio({"BTC": 0.02, "PAXG": 0.0, "USDC": 1000.0})
+    p.targets = {"BTC": 50.0, "PAXG": wanted, "USDC": 50.0 - wanted}
+
+    prices, values, total = p.fetch_live_data()
+
+    assert (values, total) == ({"BTC": 1000.0, "USDC": 1000.0}, 2000.0)
+    assert set(p._compute_rebalance(prices, values, total)) == {"BTC", "USDC"}
+    assert p.untracked_targets() == reported
+
+
+def test_a_held_coin_without_a_price_stops_everything(monkeypatch):
+    """The total is unknown then, and every other trade is sized from it."""
+    monkeypatch.setattr("data.prices._all_mids", lambda **params: {"BTC": "50000.0"})
+    p = _portfolio({"BTC": 0.02, "PAXG": 1.0, "USDC": 1000.0})
+    p.targets = {"BTC": 50.0, "PAXG": 0.0, "USDC": 50.0}
+
+    with pytest.raises(PriceFetchError, match="PAXG"):
+        p.fetch_live_data()
 
 
 def test_untracked_targets_ignore_zero_weights():

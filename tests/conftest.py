@@ -119,6 +119,8 @@ def reset_command_handler_state(monkeypatch):
     monkeypatch.setattr(ch, "signal_is_pending", lambda: False)
     monkeypatch.setattr(ch, "mark_signal_traded", lambda: None)
     monkeypatch.setattr(portfolio, "mark_signal_traded", lambda: None)
+    # So does the last snapshot, which a rebalance compares the account with.
+    monkeypatch.setattr(portfolio, "has_collapsed", lambda total_value_usd: False)
     # .env may hold a real webhook; no test should ever post to it.
     monkeypatch.setattr(constants, "DISCORD_WEBHOOK_URL", "")
 

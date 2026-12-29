@@ -14,7 +14,8 @@ def xmr_account(monkeypatch):
     """An account holding 3 XMR, which is in no static list."""
     monkeypatch.setattr(balance_module, "HYPERLIQUID_ACCOUNT_ADDRESS", "0xabc")
     monkeypatch.setattr(Balance, "_hyperliquid_state", lambda self: ("unifiedAccount", {"assetPositions": [
-        {"position": {"coin": "XMR", "szi": "3.0", "positionValue": "900.0"}}]}, {}))
+        {"position": {"coin": "XMR", "szi": "3.0", "positionValue": "900.0"}}]},
+        {"balances": [{"coin": "USDC", "total": "1000.0", "hold": "900.0"}]}))
     return Balance()
 
 
