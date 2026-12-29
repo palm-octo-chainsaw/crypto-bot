@@ -7,9 +7,9 @@ from data.trading import (
 )
 from data.database import Fee, record_snapshot, record_trade, get_latest_signal_id, get_latest_allocations
 from data.hyperliquid_account import UNIFIED, UnsupportedAccountMode, perp_coin
-from data.hyperliquid_book import account_state, execute_legs, mid_price, perp_symbol
+from data.hyperliquid_book import OIL_NAMES, account_state, execute_legs, mid_price, open_perps
 from data.longs import plan_longs
-from data.shorts import held_shorts, plan_shorts
+from data.shorts import held_shorts, plan_shorts, short_symbol
 from summary import Summary
 from data.balance import Balance
 import constants
@@ -61,7 +61,7 @@ def _side_label(trade: dict) -> str:
 
 def _format_trade_line(trade: dict) -> str:
     status = _trade_status(trade)
-    symbol = trade["symbol"]
+    symbol = OIL_NAMES.get(trade["symbol"], trade["symbol"])
     side = _side_label(trade)
     amount = trade.get("amount")
     cost = trade.get("cost")
@@ -233,7 +233,7 @@ class Portfolio:
             return
         try:
             exchange = create_hyperliquid(HYPERLIQUID_ACCOUNT_ADDRESS, HYPERLIQUID_PRIVATE_KEY)
-            symbols = {coin: perp_symbol(exchange, coin) for coin in shorts}
+            symbols = {coin: short_symbol(exchange, coin) for coin in shorts}
             held_usd = self._held_shorts_usd(exchange, symbols)
         except Exception as err:
             logger.exception("Could not read Hyperliquid shorts: %s", err)
@@ -275,13 +275,13 @@ class Portfolio:
             return ["⚠️ Hyperliquid credentials not set — perps not shown."]
         try:
             exchange = create_hyperliquid(HYPERLIQUID_ACCOUNT_ADDRESS, HYPERLIQUID_PRIVATE_KEY)
-            positions = [(p["symbol"], float(p.get("contracts") or 0), p.get("side"))
-                         for p in exchange.fetch_positions()]
+            positions = [(OIL_NAMES.get(p["symbol"]) or p["symbol"].split("/")[0],
+                          float(p.get("contracts") or 0), p.get("side"))
+                         for p in open_perps(exchange)]
         except Exception as err:
             logger.exception("Could not read Hyperliquid perps: %s", err)
             return ["⚠️ Could not read Hyperliquid perps. Check logs for details."]
-        return [f"{symbol.split('/')[0]}: {contracts} {side}"
-                for symbol, contracts, side in sorted(positions) if contracts]
+        return [f"{name}: {contracts} {side}" for name, contracts, side in sorted(positions) if contracts]
 
     @staticmethod
     def _held_shorts_usd(exchange, symbols: dict[str, str | None]) -> dict[str, float]:
@@ -298,7 +298,8 @@ class Portfolio:
             if price is None:
                 raise ValueError(f"no price on Hyperliquid for {symbol}")
             info = exchange.markets[symbol].get("info") or {}
-            name = coins.get(symbol) or perp_coin(info.get("name") or symbol.split("/")[0])[0]
+            name = (coins.get(symbol) or OIL_NAMES.get(symbol)
+                    or perp_coin(info.get("name") or symbol.split("/")[0])[0])
             held[name] = contracts * price
         return held
 

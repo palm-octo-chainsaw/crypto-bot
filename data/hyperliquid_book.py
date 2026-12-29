@@ -19,6 +19,10 @@ STABLE = "USDC"
 # Hyperliquid lists a few low-priced coins per thousand units (SHIB as kSHIB).
 # ccxt upper-cases the base, so the prefix is a capital K.
 THOUSAND_PREFIX = "K"
+# Oil is listed not by Hyperliquid itself but by trade.xyz, an exchange that runs on it
+# and is margined from the same USDC. Keyed by the first word of a signal's "WTI OIL".
+OIL_PERPS = {"WTI": "XYZ-CL/USDC:USDC", "BRENT": "XYZ-BRENTOIL/USDC:USDC"}
+OIL_NAMES = {symbol: f"{crude} OIL" for crude, symbol in OIL_PERPS.items()}
 # Perp longs are held unlevered: the margin is the position, as on spot.
 LONG_LEVERAGE = 1
 
@@ -66,6 +70,16 @@ def perp_symbol(exchange, coin: str) -> str | None:
         if symbol in exchange.markets:
             return symbol
     return None
+
+
+def open_perps(exchange) -> list[dict]:
+    """The account's open perps, oil included.
+
+    Hyperliquid answers for one exchange at a time, its own unless asked, so oil is
+    asked for by name. Left out, a short in it would be opened again on every rebalance.
+    """
+    oil = [symbol for symbol in OIL_PERPS.values() if symbol in exchange.markets]
+    return exchange.fetch_positions() + (exchange.fetch_positions(oil) if oil else [])
 
 
 def mid_price(exchange, symbol: str) -> float | None:

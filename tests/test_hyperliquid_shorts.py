@@ -12,7 +12,8 @@ import portfolio as pf
 import utils.command_handlers as ch
 from data.balance import Balance
 from data.hyperliquid_book import execute_legs, perp_symbol
-from data.shorts import plan_shorts
+from data.longs import route
+from data.shorts import plan_shorts, short_symbol
 
 
 def _market(mid, min_cost=10.0):
@@ -32,8 +33,10 @@ class FakePerpExchange:
         self.leverage = []
         self.trades = []
 
-    def fetch_positions(self):
-        return self.positions
+    def fetch_positions(self, symbols=None):
+        """Like Hyperliquid, leaves trade.xyz's positions out unless asked for them by name."""
+        return [p for p in self.positions
+                if (p["symbol"] in symbols if symbols else not p["symbol"].startswith("XYZ-"))]
 
     walletAddress = "0xabc"
 
@@ -549,3 +552,91 @@ def test_perp_lines_are_empty_when_no_perps_are_traded(shorts_portfolio, monkeyp
 
     assert shorts_portfolio.perp_lines() == []
     connect.assert_not_called()
+
+
+# --- oil -------------------------------------------------------------------
+
+WTI, BRENT = "XYZ-CL/USDC:USDC", "XYZ-BRENTOIL/USDC:USDC"
+
+
+def _oil_exchange(*positions):
+    markets = {"SOL/USDC:USDC": _market(100.0), WTI: _market(80.0), BRENT: _market(90.0)}
+    return FakePerpExchange(markets=markets, positions=list(positions))
+
+
+def test_oil_is_shorted_beside_the_coins():
+    ex = _oil_exchange()
+
+    execute_shorts(ex, {"WTI OIL": 2.4, "BRENT OIL": 2.7, "SOL": 1.0}, 10_000.0, dry_run=False)
+
+    assert [order[:3] for order in ex.orders] == [
+        ("SOL/USDC:USDC", "sell", 1.0), (BRENT, "sell", 3.0), (WTI, "sell", 3.0)]
+    assert (WTI, 1, {"marginMode": "cross"}) in ex.leverage
+
+
+@pytest.mark.parametrize("coin, symbol", [
+    ("WTI OIL", WTI), ("WTI", WTI), ("BRENT OIL", BRENT), ("BRENT CRUDE", BRENT),
+    ("OIL", None),  # does not say which
+])
+def test_oil_is_found_by_the_crude_it_names(coin, symbol):
+    assert short_symbol(_oil_exchange(), coin) == symbol
+
+
+def test_oil_is_skipped_when_trade_xyz_does_not_list_it():
+    assert short_symbol(FakePerpExchange(), "WTI OIL") is None
+
+
+def test_an_open_oil_short_is_adjusted_not_opened_again():
+    ex = _oil_exchange(_short(WTI, 3.0), _short(BRENT, 3.0))
+
+    # WTI: $240 held and wanted. Brent: $270 held, $180 wanted → cover 1.
+    covers, opens, skipped = plan_shorts(ex, {"WTI OIL": 2.4, "BRENT OIL": 1.8}, 10_000.0)
+
+    assert _legs(covers) == {BRENT: pytest.approx((1.0, 90.0))}
+    assert opens == []
+    assert skipped == []
+
+
+def test_a_dropped_oil_short_is_covered_in_full():
+    covers, opens, _ = plan_shorts(_oil_exchange(_short(WTI, 0.1)), {}, 10_000.0)  # $8, under the minimum
+
+    assert _legs(covers) == {WTI: (0.1, 80.0)}
+    assert covers[0].closes
+    assert opens == []
+
+
+def test_an_oil_long_is_not_traded():
+    assert route(_oil_exchange(), "WTI OIL") is None
+
+
+def test_check_names_oil_as_the_signal_does(shorts_portfolio, monkeypatch):
+    monkeypatch.setattr(pf, "get_latest_allocations", lambda: {"USDC": 97.6, "WTI OIL": -2.4})
+    ex = _oil_exchange(_short(WTI, 3.0), _short(BRENT, 1.0))
+    monkeypatch.setattr(pf, "create_hyperliquid", lambda *a: ex)
+
+    lines, _ = _check_lines(shorts_portfolio)
+
+    assert lines[1:] == ["$BRENT OIL: 0.90% short (Target: 0.00%) 🔺 0.90%",
+                         "$WTI OIL: 2.40% short (Target: 2.40%) 🔻 0.00%"]
+
+
+def test_perp_lines_name_the_oil(shorts_portfolio, monkeypatch):
+    ex = _oil_exchange(_short(WTI, 3.0), _short("SOL/USDC:USDC", 1.0))
+    monkeypatch.setattr(pf, "create_hyperliquid", lambda *a: ex)
+
+    assert shorts_portfolio.perp_lines() == ["SOL: 1.0 short", "WTI OIL: 3.0 short"]
+
+
+def test_trade_lines_name_the_oil():
+    assert pf._format_trade_line({"symbol": WTI, "side": "sell", "amount": 3.0, "perp": True,
+                                  "short": True, "dry_run": True}) == "📋 SHORT `3.0` WTI OIL"
+
+
+def test_only_the_exchange_oil_trades_on_is_loaded(monkeypatch):
+    """ccxt loads nine by default, and one that can't be read would stop all trading."""
+    monkeypatch.setattr(trading.ccxt.hyperliquid, "load_markets", lambda self: None)
+
+    options = trading.create_hyperliquid("0xabc", "0xkey").options["fetchMarkets"]
+
+    assert options["hip3"]["dexes"] == ["xyz"]
+    assert {"spot", "swap", "hip3"} <= set(options["types"])

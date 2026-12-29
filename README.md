@@ -254,6 +254,9 @@ after a new signal) brings the shorts on Hyperliquid perps to the latest stored 
   rebalance, like any other venue.
 - Coins Hyperliquid lists per thousand units (SHIB as kSHIB) are found automatically. A coin with
   no perp is skipped and its weight stays in USDC.
+- Oil (`WTI OIL`, `BRENT OIL`) is shorted on trade.xyz, an exchange that runs on Hyperliquid and is
+  margined from the same USDC, which needs a Unified account. Only shorts are traded there: an oil
+  long stays in USDC.
 - A new signal that only changes its shorts still triggers the auto-rebalance.
 - Covers go first, so the margin they release can back the opens.
 - A long perp is never covered as a short. With the book on Hyperliquid it is one of the bot's
