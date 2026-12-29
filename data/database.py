@@ -14,12 +14,14 @@ from constants import DATABASE_URL, SNAPSHOT_GATE_MIN_RATIO, SNAPSHOT_GATE_MAX_A
 logger = logging.getLogger(__name__)
 
 DOUBLE_PRECISION = "DOUBLE PRECISION"
+# Without one, an address that swallows packets holds up every query for two minutes.
+CONNECT_TIMEOUT_SECONDS = 10
 # Cash rather than a position: a trade against it opens or closes only the other coin.
 CASH = "USDC"
 
 
 def get_connection() -> psycopg.Connection:
-    return psycopg.connect(DATABASE_URL)
+    return psycopg.connect(DATABASE_URL, connect_timeout=CONNECT_TIMEOUT_SECONDS)
 
 
 def init_db() -> None:

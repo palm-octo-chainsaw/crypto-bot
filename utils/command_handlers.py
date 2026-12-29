@@ -3,7 +3,9 @@ import html
 import logging
 import math
 import os
+import time
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
@@ -77,6 +79,26 @@ _discord_tasks: set[asyncio.Task] = set()
 # Messages Telegram could not take, oldest first. What cuts off TRW or Hyperliquid often
 # cuts off Telegram too, just when there is something to report.
 _outbox: list[dict] = []
+
+# Everything that works on the account runs in this one thread. Not on the event loop,
+# which a rebalance would hold up for half a minute, and never two things at once: they
+# share `portfolio`, and a second rebalance has to see what the first one did.
+_account_thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="account")
+_account_busy_since: float | None = None
+# Nothing takes this long there. What does hangs, and only a restart gets the bot going again.
+ACCOUNT_STUCK_SECONDS = 300
+
+
+async def _on_account(function, *args, **kwargs):
+    """Run `function` in the account thread, after whatever is waiting there already."""
+    def job():
+        global _account_busy_since
+        _account_busy_since = time.monotonic()
+        try:
+            return function(*args, **kwargs)
+        finally:
+            _account_busy_since = None
+    return await asyncio.get_running_loop().run_in_executor(_account_thread, job)
 
 
 async def _send_with_retry(send, *args, **kwargs):
@@ -197,23 +219,24 @@ async def heartbeat(context: ContextTypes.DEFAULT_TYPE) -> None:
     A hung loop keeps the process alive and the container "Running", so nothing
     outside can tell the bot stopped working. The liveness probe on the
     Deployment reads this file's age and restarts the pod once it goes stale.
+    A hung account thread leaves the loop running, so that ends the stamps too.
     Being the job that runs every minute, it also delivers late messages.
     """
-    try:
-        await asyncio.to_thread(_write_heartbeat)
-    except OSError as err:
-        logger.warning("Could not write heartbeat file %s: %s", HEARTBEAT_FILE, err)
+    busy_since = _account_busy_since
+    if busy_since is not None and time.monotonic() - busy_since > ACCOUNT_STUCK_SECONDS:
+        logger.error("The account thread hangs — no heartbeat, so that the liveness probe restarts the bot")
+    else:
+        try:
+            await asyncio.to_thread(_write_heartbeat)
+        except OSError as err:
+            logger.warning("Could not write heartbeat file %s: %s", HEARTBEAT_FILE, err)
     await _deliver_outbox(context.bot)
 
 
 async def hourly_snapshot(context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Record the account's value for /performance, or skip the hour when it can't be read.
-
-    In a thread, to keep the event loop free, and so on a portfolio of its own: the shared
-    one may be in the middle of a rebalance, which must not see its holdings change.
-    """
+    """Record the account's value for /performance, or skip the hour when it can't be read."""
     try:
-        await asyncio.to_thread(lambda: Portfolio().snapshot())
+        await _on_account(portfolio.snapshot)
     except Exception as err:
         logger.warning("No snapshot this hour: %s", err)
 
@@ -343,6 +366,8 @@ def puller_enabled() -> bool:
 def schedule_polling(job_queue: JobQueue, first: int) -> None:
     job_queue.run_repeating(
         poll_signal, interval=SIGNAL_POLL_INTERVAL_SECONDS, first=first, name=SIGNAL_POLL_JOB_NAME,
+        # A check that is due while the bot is held up runs late. By default it is skipped.
+        job_kwargs={"misfire_grace_time": None},
     )
 
 
@@ -363,12 +388,12 @@ async def puller(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         for job in jobs:
             job.schedule_removal()
         message = "🛑 Puller stopped — automatic TRW polling paused." if jobs else "ℹ️ Puller is already stopped."
-        await _reply(update, message + _remember_puller(PULLER_STOPPED), formatted=False)
+        await _reply(update, message + await asyncio.to_thread(_remember_puller, PULLER_STOPPED), formatted=False)
     elif action == "start":
         if not jobs:
             schedule_polling(context.job_queue, first=10)
         message = "ℹ️ Puller is already running." if jobs else "🟢 Puller started — polling TRW every 15 min."
-        await _reply(update, message + _remember_puller("running"), formatted=False)
+        await _reply(update, message + await asyncio.to_thread(_remember_puller, "running"), formatted=False)
     else:
         await _send_with_retry(update.message.reply_text, "⚠️ Usage: /puller [start|stop]")
 
@@ -549,7 +574,7 @@ def _format_performance(arg: str | None) -> str:
 async def performance(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     arg = context.args[0] if context.args else None
     try:
-        message = _format_performance(arg)
+        message = await _on_account(_format_performance, arg)
     except Exception as error:
         logger.exception(COMMAND_FAILED_LOG, error)
         await _reply_error(update, GENERIC_ERROR_REPLY, error)
@@ -559,7 +584,7 @@ async def performance(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
 async def info(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     try:
-        message = _format_info()
+        message = await _on_account(_format_info)
     except Exception as error:
         logger.exception(COMMAND_FAILED_LOG, error)
         await _reply_error(update, GENERIC_ERROR_REPLY, error)
@@ -574,7 +599,7 @@ async def _reply(update: Update, message: str, *, formatted: bool = True) -> Non
 
 async def check(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     try:
-        message = portfolio.listener()
+        message = await _on_account(portfolio.listener)
     except Exception as error:
         logger.exception(COMMAND_FAILED_LOG, error)
         await _reply_error(update, GENERIC_ERROR_REPLY, error)
@@ -583,11 +608,17 @@ async def check(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def get_targets(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    targets = dict(portfolio.targets)  # the account thread may be changing them
     message = "🎯 *Current Targets*\n\n"
-    for symbol, percent in portfolio.targets.items():
+    for symbol, percent in targets.items():
         message += f"{symbol}: {percent}%\n"
-    message += f"\nTotal: {sum(portfolio.targets.values())}%"
+    message += f"\nTotal: {sum(targets.values())}%"
     await _reply(update, message)
+
+
+def _change_target(symbol: str, percent: float) -> None:
+    portfolio.set_target(symbol, percent)
+    write_json(TARGETS_FILE, portfolio.get_targets())
 
 
 async def set_target(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -596,8 +627,7 @@ async def set_target(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         percent = float(context.args[1])
         if not 0.0 <= percent <= 100.0:
             raise ValueError("Target percentage must be between 0 and 100.")
-        portfolio.set_target(symbol, percent)
-        write_json(TARGETS_FILE, portfolio.get_targets())
+        await _on_account(_change_target, symbol, percent)
         await _reply(update, f"✅ Target for {symbol} set to {percent}%", formatted=False)
     except (IndexError, ValueError):
         await _send_with_retry(update.message.reply_text, "⚠️ Usage: /set_target SYMBOL PERCENT")
@@ -605,7 +635,8 @@ async def set_target(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
 async def get_total(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     try:
-        await _reply(update, f"💰 *Total Portfolio Value*:\n\n{fx.money(portfolio.read_total())}")
+        total = await _on_account(lambda: fx.money(portfolio.read_total()))
+        await _reply(update, f"💰 *Total Portfolio Value*:\n\n{total}")
     except Exception as error:
         logger.exception(COMMAND_FAILED_LOG, error)
         await _reply_error(update, GENERIC_ERROR_REPLY, error)
@@ -638,15 +669,19 @@ async def currency(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                  formatted=False)
 
 
+def _format_balance() -> str:
+    # Every target is tracked, so tokens the signal dropped long ago read 0.
+    lines = [f"{symbol}: {value}" for symbol, value in portfolio.read_holdings().items() if value]
+    message = "💰 *Portfolio Balance*:\n\n" + "\n".join(lines)
+    perps = portfolio.perp_lines()
+    if perps:
+        message += "\n\n📉 *Perps*:\n\n" + "\n".join(perps)
+    return message
+
+
 async def get_spot_balance(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     try:
-        # Every target is tracked, so tokens the signal dropped long ago read 0.
-        lines = [f"{symbol}: {value}" for symbol, value in portfolio.read_holdings().items() if value]
-        message = "💰 *Portfolio Balance*:\n\n" + "\n".join(lines)
-        perps = portfolio.perp_lines()
-        if perps:
-            message += "\n\n📉 *Perps*:\n\n" + "\n".join(perps)
-        await _reply(update, message)
+        await _reply(update, await _on_account(_format_balance))
     except Exception as error:
         logger.exception(COMMAND_FAILED_LOG, error)
         await _reply_error(update, GENERIC_ERROR_REPLY, error)
@@ -654,7 +689,8 @@ async def get_spot_balance(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
 async def get_leverage_balance(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     try:
-        lines = [f"{symbol}: {value}" for symbol, value in portfolio.balance.get_leverage_balance().items()]
+        balances = await _on_account(portfolio.balance.get_leverage_balance)
+        lines = [f"{symbol}: {value}" for symbol, value in balances.items()]
         await _reply(update, "📈 *Leverage Portfolio Balance*:\n\n" + "\n".join(lines))
     except Exception as error:
         logger.exception(COMMAND_FAILED_LOG, error)
@@ -669,7 +705,7 @@ async def rebalance(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             "⚠️ *LIVE MODE* — executing real trades on Hyperliquid...", parse_mode="Markdown"
         )
     try:
-        result = portfolio.execute_rebalance(dry_run=not live)
+        result = await _on_account(portfolio.execute_rebalance, dry_run=not live)
     except Exception as error:
         logger.exception("rebalance failed: %s", error)
         # Past the LIVE notice, the user cannot tell from a generic error whether
@@ -803,7 +839,7 @@ def _announce_signal_to_discord(bot: ExtBot, allocations: dict, signal_time: str
 
 
 def _when_traded(context: ContextTypes.DEFAULT_TYPE) -> str:
-    """What becomes of a signal that /fetch_signal just stored."""
+    """What becomes of a signal that is still to be traded."""
     if _get_poll_jobs(context):
         return "🔁 Not traded yet: the next signal check does that, within 15 min."
     return "⏸️ Not traded: the puller is stopped. /rebalance live trades it."
@@ -831,6 +867,7 @@ async def fetch_signal(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
     try:
         allocations, signal_time = await scrape_signal()
+        nothing_new, owed = await _on_account(_take_in, allocations, signal_time)
     except TRWRateLimitError as error:
         duration = _set_rate_limit_cooldown(now, error)
         logger.warning("fetch_signal: %s — cooling down for %s min", error, int(duration.total_seconds() // 60))
@@ -852,29 +889,12 @@ async def fetch_signal(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await _reply_error(update, FETCH_SIGNAL_ERROR_REPLY, error)
         return
 
-    if not allocations:
-        await _send_with_retry(update.message.reply_text, "⚠️ No allocations found in signal.")
+    if nothing_new:
+        note = f"\n{_when_traded(context)}" if owed else ""
+        await _reply(update, f"ℹ️ Nothing new: {nothing_new}.{note}", formatted=False)
         return
 
-    if _is_same_signal(allocations, signal_time):
-        detail = f"same timestamp ({signal_time})" if signal_time else "same allocations"
-        await _reply(update, f"ℹ️ Signal unchanged — {detail}.", formatted=False)
-        return
-
-    last_ts = get_latest_message_timestamp()
-    if _is_older_signal(signal_time, last_ts):
-        logger.warning("fetch_signal: scraped signal (%s) is older than current (%s) — ignoring", signal_time, last_ts)
-        await _reply(
-            update,
-            f"⚠️ Scraped signal ({signal_time}) is older than the current one ({last_ts}) — ignoring. Try again.",
-            formatted=False,
-        )
-        return
-
-    # Pending, or the next check would call it unchanged and it would never be traded.
-    record_signal(allocations, message_timestamp=signal_time, pending=True)
     _untraded_alerted = False
-    _apply_allocations(allocations)
     _announce_signal_to_discord(context.bot, allocations, signal_time)
     await _reply(update, f"{_format_signal_message(allocations, signal_time)}\n\n{_when_traded(context)}")
 
@@ -907,28 +927,29 @@ def _set_rate_limit_cooldown(now: datetime, error: TRWRateLimitError) -> timedel
     return duration
 
 
-def _poll_skip_status(allocations: dict, signal_time: str | None) -> str | None:
-    """Poll status explaining why this scrape isn't applied, or None for a new signal."""
+def _why_not_new(allocations: dict, signal_time: str | None) -> str | None:
+    """Why a scraped signal isn't applied, or None for a new one."""
+    if not allocations:
+        return "no allocations parsed"
     if _is_same_signal(allocations, signal_time):
         logger.info("poll_signal: signal unchanged (timestamp %s)", signal_time)
         return f"unchanged (timestamp {signal_time})"
     last_ts = get_latest_message_timestamp()
     if _is_older_signal(signal_time, last_ts):
         logger.warning("poll_signal: scraped signal (%s) is older than current (%s) — ignoring", signal_time, last_ts)
-        return f"ignored older signal ({signal_time})"
+        return f"ignored older signal ({signal_time}, the current one is from {last_ts})"
     return None
 
 
 def _take_in(allocations: dict, signal_time: str | None) -> tuple[str | None, bool]:
     """Store a scraped signal and point the targets at it, unless it is not a new one.
 
-    Returns why it is not new, or None, and whether the book has to be traded.
+    Returns why it is not new, or None, and whether the book has to be traded. It is stored
+    as pending, or the next check would find it there and never trade it.
     """
-    if not allocations:
-        return "no allocations parsed", False
     # A signal that an earlier poll could not trade is still owed, whatever this one shows.
     owed = signal_is_pending()
-    skip_status = _poll_skip_status(allocations, signal_time)
+    skip_status = _why_not_new(allocations, signal_time)
     if skip_status:
         if owed:
             # The targets file is older than the signal if the bot stopped between the two.
@@ -995,7 +1016,7 @@ async def poll_signal(context: ContextTypes.DEFAULT_TYPE) -> None:
 
     try:
         allocations, signal_time = await scrape_signal()
-        skip_status, must_trade = _take_in(allocations, signal_time)
+        skip_status, must_trade = await _on_account(_take_in, allocations, signal_time)
     except TRWRateLimitError as error:
         duration = _set_rate_limit_cooldown(_last_poll_time, error)
         _poll_failure_count += 1
@@ -1052,6 +1073,19 @@ def _still_pending() -> bool:
         return True
 
 
+def _follow_signal(must_trade: bool) -> tuple[str, bool]:
+    """Bring the book to the targets. Returns what to say, and whether the signal is still pending."""
+    global _last_poll_status
+    check_summary = portfolio.listener()
+    if portfolio.send_rebalance or must_trade:
+        text = format_message(portfolio.execute_rebalance(dry_run=False))
+    else:
+        mark_signal_traded()
+        _last_poll_status = "new signal applied (within drift threshold)"
+        text = f"✅ Allocations within 3% drift — skipping rebalance.\n\n{check_summary}"
+    return text, _still_pending()
+
+
 async def _trade_pending_signal(context: ContextTypes.DEFAULT_TYPE, must_trade: bool) -> None:
     """Bring the book to the newest signal and report it.
 
@@ -1062,14 +1096,7 @@ async def _trade_pending_signal(context: ContextTypes.DEFAULT_TYPE, must_trade: 
 
     parse_mode = "Markdown"
     try:
-        check_summary = portfolio.listener()
-        if portfolio.send_rebalance or must_trade:
-            text = format_message(portfolio.execute_rebalance(dry_run=False))
-        else:
-            mark_signal_traded()
-            _last_poll_status = "new signal applied (within drift threshold)"
-            text = f"✅ Allocations within 3% drift — skipping rebalance.\n\n{check_summary}"
-        pending = _still_pending()
+        text, pending = await _on_account(_follow_signal, must_trade)
     except Exception as error:
         logger.exception("poll_signal rebalance failed: %s", error)
         text, parse_mode = format_error_reply(AUTO_REBALANCE_ERROR_REPLY, error), "HTML"

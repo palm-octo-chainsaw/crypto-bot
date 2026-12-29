@@ -1,5 +1,6 @@
 """The book on Hyperliquid: longs on spot or a 1x perp, how it is read, priced and traded."""
 import json
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -336,6 +337,32 @@ def test_prices_come_from_the_perp_mids(monkeypatch):
         {"BTC": 100_000.5, "SHIB": 0.000012, "USDC": 1.0})
     with pytest.raises(prices_module.PriceFetchError, match="XMR"):
         prices_module.fetch_prices(["XMR"])
+
+
+def test_markets_are_kept_for_an_hour_and_prices_are_not(monkeypatch):
+    def exchange(*_):
+        loads.append(1)
+        return SimpleNamespace(session=MagicMock(), markets={
+            "BTC/USDC": {"info": {"name": "@142", "midPx": "90000", "markPx": "90000"}},
+            "SUI/USDC:USDC": {"info": {"name": "SUI", "midPx": "2", "markPx": "2"}}})
+    loads, now = [], 1_000.0
+    monkeypatch.setattr(pf, "create_hyperliquid", exchange)
+    monkeypatch.setattr(pf.time, "monotonic", lambda: now)
+    monkeypatch.setattr(prices_module, "_all_mids",
+                        lambda dex=None: {"xyz:CL": "80"} if dex else {"BTC": "1", "@142": "100000.5"})
+    p = pf.Portfolio.__new__(pf.Portfolio)
+
+    assert book.mid_price(p._hyperliquid(), "BTC/USDC") == 90_000.0
+    now += pf.MARKETS_TTL_SECONDS
+    ex = p._hyperliquid()
+    assert book.mid_price(ex, "BTC/USDC") == 100_000.5
+    assert book.mid_price(ex, "SUI/USDC:USDC") is None, "the price it was loaded with is an old one"
+    assert len(loads) == 1
+    ex.session.close.assert_called_once()
+
+    now += 1
+    p._hyperliquid()
+    assert len(loads) == 2
 
 
 # --- portfolio wiring ------------------------------------------------------

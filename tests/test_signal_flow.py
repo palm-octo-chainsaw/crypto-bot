@@ -143,7 +143,7 @@ async def test_fetch_signal_reports_empty_allocations(monkeypatch, fake_context)
 
     await ch.fetch_signal(update, fake_context)
 
-    assert "No allocations found" in _replies(update)[-1]
+    assert "Nothing new: no allocations parsed" in _replies(update)[-1]
 
 
 @pytest.mark.asyncio
@@ -156,8 +156,7 @@ async def test_fetch_signal_reports_unchanged_signal(monkeypatch, fake_context):
 
     await ch.fetch_signal(update, fake_context)
 
-    assert "Signal unchanged" in _replies(update)[-1]
-    assert "same timestamp" in _replies(update)[-1]
+    assert "Nothing new: unchanged (timestamp 2026-04-30 10:00)" in _replies(update)[-1]
 
 
 @pytest.mark.asyncio

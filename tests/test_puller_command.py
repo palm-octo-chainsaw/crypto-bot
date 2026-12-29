@@ -56,6 +56,7 @@ async def test_puller_start_schedules_job(fake_context):
     jobs = fake_context.job_queue.get_jobs_by_name(ch.SIGNAL_POLL_JOB_NAME)
     assert len(jobs) == 1
     assert jobs[0].callback is ch.poll_signal
+    assert jobs[0].job_kwargs == {"misfire_grace_time": None}, "a late check must run, not be skipped"
     sent = update.message.reply_text.call_args[0][0]
     assert "started" in sent.lower()
 

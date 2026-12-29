@@ -25,6 +25,11 @@ def _all_mids(**params) -> dict[str, str]:
     return mids
 
 
+def all_mids() -> dict[str, str]:
+    """Mid price of every market, spot and oil included, by the name Hyperliquid gives it."""
+    return _all_mids() | _all_mids(dex=OIL_EXCHANGE)
+
+
 def _hyperliquid_mids(symbols: list[str]) -> dict[str, str]:
     """Mid price of every Hyperliquid market, perps keyed by coin name.
 
