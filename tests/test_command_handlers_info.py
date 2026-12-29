@@ -17,9 +17,6 @@ def fixed_started(monkeypatch):
 @pytest.fixture
 def stub_portfolio(monkeypatch):
     fake = MagicMock()
-    fake.balance.binance_client = MagicMock()
-    fake.balance.binance_client.ping.return_value = {}
-    fake.balance.w3.is_connected.return_value = True
     fake.update_portfolio = MagicMock()
     fake.fetch_live_data.return_value = ({}, {}, 1234.56)
     fake.holdings = {"BTC": 0.5, "ETH": 1.0, "USDC": 100.0}
@@ -82,24 +79,24 @@ def test_signal_section_renders_allocations(monkeypatch):
 
 def test_portfolio_section_handles_exchange_failure(monkeypatch):
     fake = MagicMock()
-    fake.update_portfolio.side_effect = RuntimeError("binance down")
+    fake.update_portfolio.side_effect = RuntimeError("hyperliquid down")
     monkeypatch.setattr(ch, "portfolio", fake)
     out = "\n".join(ch._format_portfolio_section())
     assert "unavailable" in out
-    assert "binance down" in out
+    assert "hyperliquid down" in out
 
 
-def test_connectivity_binance_down(monkeypatch, stub_portfolio):
-    stub_portfolio.balance.binance_client.ping.side_effect = RuntimeError("conn refused")
-    out = "\n".join(ch._format_connectivity_section())
-    assert "Binance: ❌" in out
-    assert "Arbitrum: ✅" in out
+@pytest.mark.parametrize("listed, shown", [(True, "✅"), (None, "❌")])
+def test_connectivity_asks_hyperliquid(monkeypatch, listed, shown):
+    monkeypatch.setattr(ch, "hyperliquid_lists", lambda symbol: listed)
+    assert ch._format_connectivity_section() == ["🔌 *Connectivity*", f"Hyperliquid: {shown}"]
 
 
-def test_connectivity_no_binance_credentials(monkeypatch, stub_portfolio):
-    stub_portfolio.balance.binance_client = None
-    out = "\n".join(ch._format_connectivity_section())
-    assert "Binance: ⚠️ no credentials" in out
+def test_connectivity_reports_an_unexpected_error(monkeypatch):
+    def boom(symbol):
+        raise TypeError("conn refused")
+    monkeypatch.setattr(ch, "hyperliquid_lists", boom)
+    assert "Hyperliquid: ❌ (conn refused)" in ch._format_connectivity_section()
 
 
 def test_trades_section_empty(monkeypatch):
@@ -150,6 +147,7 @@ def test_format_info_combines_all_sections(monkeypatch, fixed_started, stub_port
     monkeypatch.setattr(ch, "get_latest_allocations", lambda: {"BTC": 50.0})
     monkeypatch.setattr(ch, "get_latest_message_timestamp", lambda: "ts")
     monkeypatch.setattr(ch, "get_recent_trades", lambda limit=5: [])
+    monkeypatch.setattr(ch, "hyperliquid_lists", lambda symbol: True)
     out = ch._format_info()
     for header in ("Version & Uptime", "Poller", "Latest Signal", "Portfolio",
                    "Connectivity", "Recent Trades"):

@@ -1,4 +1,4 @@
-"""The whole book on Hyperliquid: longs on spot or a 1x perp, read and traded there alone."""
+"""The book on Hyperliquid: longs on spot or a 1x perp, how it is read, priced and traded."""
 import json
 from unittest.mock import MagicMock
 
@@ -228,6 +228,47 @@ def test_dry_run_counts_the_usdc_a_spot_sell_would_free():
     assert [r["dry_run"] for r in results] == [True, True]
 
 
+def _precision(answer):
+    """amount_to_precision that answers `answer` for SUI and rounds everything else as usual."""
+    def amount_to_precision(symbol, amount):
+        if symbol != "SUI/USDC:USDC":
+            return f"{float(amount):.6f}"
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    return amount_to_precision
+
+
+@pytest.mark.parametrize("answer, error", [
+    (ValueError("must be greater than minimum amount precision"), "must be greater than minimum"),
+    ("0", "size below precision"),
+])
+def test_a_leg_that_cannot_be_sized_is_reported_and_the_rest_still_trade(answer, error):
+    ex = FakeHyperliquid()
+    ex.amount_to_precision = _precision(answer)
+    _, entries, _ = plan_longs(ex, {}, {"SUI": 100.0, "BTC": 0.01}, PRICES, set())
+
+    results, _ = execute_legs(ex, [], entries, dry_run=False)
+
+    assert [(r["symbol"], error in (r.get("error") or "")) for r in results] == [
+        ("SUI/USDC:USDC", True), ("BTC/USDC", False)]
+    assert [order[0] for order in ex.orders] == ["BTC/USDC"]
+
+
+def test_a_failed_balance_read_keeps_the_exits_already_placed():
+    """The sell filled before the read failed; losing it would hide a real fill."""
+    ex = FakeHyperliquid(spot={"UBTC": 0.01})
+    exits, entries, _ = plan_longs(ex, {"BTC": 0.01}, {"SUI": 100.0}, PRICES, set())
+    ex.public_post_info = MagicMock(side_effect=RuntimeError("503"))
+
+    results, unfunded = execute_legs(ex, exits, entries, dry_run=False)
+
+    assert [order[0] for order in ex.orders] == ["BTC/USDC"]
+    assert [(r["symbol"], r.get("error")) for r in results] == [
+        ("BTC/USDC", None), ("SUI/USDC:USDC", "Hyperliquid error: 503")]
+    assert unfunded == 0.0
+
+
 # --- balances and prices ---------------------------------------------------
 
 def test_holdings_count_spot_tokens_and_long_perps_and_leave_shorts_in_usdc():
@@ -256,12 +297,7 @@ class FakeResponse:
         return self._payload
 
 
-@pytest.fixture
-def on_hyperliquid(monkeypatch):
-    monkeypatch.setattr(constants, "EXECUTION_VENUE", "hyperliquid")
-
-
-def test_only_hyperliquid_is_read_when_the_book_lives_there(monkeypatch, on_hyperliquid):
+def test_holdings_name_every_tracked_symbol_held_or_not(monkeypatch):
     monkeypatch.setattr(balance_module, "HYPERLIQUID_ACCOUNT_ADDRESS", "0xabc")
     monkeypatch.setattr(balance_module.requests, "post", lambda url, json, timeout: FakeResponse({
         "userAbstraction": "unifiedAccount",
@@ -270,51 +306,29 @@ def test_only_hyperliquid_is_read_when_the_book_lives_there(monkeypatch, on_hype
         "spotClearinghouseState": {"balances": [{"coin": "USDC", "total": "500.0", "hold": "20.0"},
                                                 {"coin": "UBTC", "total": "0.002", "hold": "0.0"}]},
     }[json["type"]]))
-    b = Balance.__new__(Balance)
-    b._degraded = set()
+    b = Balance()
     b._extra_symbols = frozenset({"XMR"})
-    b.binance_client = b.kraken_client = None
 
-    b.refresh_binance_balances()
-    venues = b.get_venue_balances()
+    held = b.holdings()
 
-    assert set(venues) == {"hyperliquid"}
-    held = venues["hyperliquid"]
     assert (held["BTC"], held["SUI"], held["USDC"], held["XMR"]) == (0.002, 10.0, 480.0, 0.0)
-    assert set(held) == set(Balance.TRACKED_SYMBOLS) | {"XMR"}
-    assert b.degraded == set(), "Binance and Kraken are not read, so cannot be degraded"
+    assert list(held) == [*Balance.TRACKED_SYMBOLS, "XMR"]
+    assert b.degraded is False
 
 
-def test_a_failed_hyperliquid_read_is_degraded_not_empty(monkeypatch, on_hyperliquid):
+def test_a_failed_read_is_degraded_not_empty(monkeypatch):
     monkeypatch.setattr(balance_module, "HYPERLIQUID_ACCOUNT_ADDRESS", "0xabc")
 
     def down(url, json, timeout):
         raise RuntimeError("down")
     monkeypatch.setattr(balance_module.requests, "post", down)
-    b = Balance.__new__(Balance)
-    b._degraded = set()
-    b._extra_symbols = frozenset()
+    b = Balance()
 
-    b.get_venue_balances()
-
-    assert b.degraded == {"hyperliquid"}
+    assert b.holdings() == dict.fromkeys(Balance.TRACKED_SYMBOLS, 0.0)
+    assert b.degraded is True
 
 
-def test_signal_tokens_are_tracked_by_their_hyperliquid_perp(monkeypatch, on_hyperliquid):
-    monkeypatch.setattr(balance_module, "hyperliquid_lists", lambda symbol: symbol == "XMR")
-    monkeypatch.setattr(balance_module, "binance_lists_spot_pair", MagicMock())
-    b = Balance.__new__(Balance)
-    b._degraded = set()
-    b._extra_symbols = frozenset()
-    b._listed = {}
-
-    b.track_symbols({"XMR": 5.0, "FOMC": 1.0})
-
-    assert b._extra_symbols == {"XMR"}
-    balance_module.binance_lists_spot_pair.assert_not_called()
-
-
-def test_prices_come_from_hyperliquid_mids(monkeypatch, on_hyperliquid):
+def test_prices_come_from_the_perp_mids(monkeypatch):
     monkeypatch.setattr(prices_module.requests, "post", lambda url, json, timeout: FakeResponse(
         {"BTC": "100000.5", "kSHIB": "0.012", "@142": "100001.0"}))
 
@@ -327,25 +341,21 @@ def test_prices_come_from_hyperliquid_mids(monkeypatch, on_hyperliquid):
 # --- portfolio wiring ------------------------------------------------------
 
 @pytest.fixture
-def hl_portfolio(monkeypatch, on_hyperliquid):
+def hl_portfolio(monkeypatch):
     monkeypatch.setattr(constants, "SHORTS_ENABLED", True)
     monkeypatch.setattr(pf, "HYPERLIQUID_ACCOUNT_ADDRESS", "0xabc")
     monkeypatch.setattr(pf, "HYPERLIQUID_PRIVATE_KEY", "0xkey")
-    monkeypatch.setattr(pf, "BINANCE_API_KEY", "")
-    monkeypatch.setattr(pf, "MANUAL_ASSETS", {"SUI"})
     monkeypatch.setattr(pf, "get_latest_signal_id", lambda: 1)
     monkeypatch.setattr(pf, "get_latest_allocations",
                         lambda: {"BTC": 20.0, "SUI": 20.0, "USDC": 50.0, "SOL": -10.0})
-    monkeypatch.setattr(pf, "create_binance", MagicMock(side_effect=AssertionError("Binance used")))
     recorded = []
     monkeypatch.setattr(pf, "record_trade", lambda **kw: recorded.append(kw))
 
     p = pf.Portfolio.__new__(pf.Portfolio)
     p.holdings = {"BTC": 0.0, "SUI": 0.0, "USDC": 10_000.0}
     p.targets = {"BTC": 20.0, "SUI": 20.0, "USDC": 60.0}
-    p.venues = {"hyperliquid": dict(p.holdings)}
     p.balance = MagicMock()
-    p.balance.degraded = set()
+    p.balance.degraded = False
     p.recorded = recorded
     monkeypatch.setattr(p, "update_portfolio", lambda: None)
     prices = {"BTC": 100_000.0, "SUI": 2.0, "USDC": 1.0, "WTI OIL": 80.0}
@@ -364,9 +374,35 @@ def test_rebalance_trades_longs_and_shorts_on_hyperliquid(hl_portfolio, monkeypa
     assert [(o[0], o[1]) for o in ex.orders] == [
         ("BTC/USDC", "buy"), ("SUI/USDC:USDC", "buy"), ("SOL/USDC:USDC", "sell")]
     assert "✅ BUY `0.02` BTC/USDC" in out
-    assert "✅ BUY `1000.0` SUI/USDC:USDC" in out, "SUI is manual on Binance, a perp here"
+    assert "✅ BUY `1000.0` SUI/USDC:USDC" in out
     assert "✅ SHORT `10.0` SOL/USDC:USDC" in out
     assert len(hl_portfolio.recorded) == 3
+
+
+def test_a_spot_sell_reaches_the_trade_history(hl_portfolio, monkeypatch):
+    ex = FakeHyperliquid(spot={"UBTC": 0.05})
+    monkeypatch.setattr(pf, "create_hyperliquid", lambda *a: ex)
+    monkeypatch.setattr(pf, "get_latest_allocations", lambda: {"BTC": 20.0, "USDC": 80.0})
+    hl_portfolio.holdings = {"BTC": 0.05, "USDC": 5_000.0}
+    hl_portfolio.targets = {"BTC": 20.0, "USDC": 80.0}
+
+    hl_portfolio.execute_rebalance(dry_run=False)
+
+    assert [order[1:] for order in ex.orders] == [("sell", pytest.approx(0.03), {})]
+    [row] = hl_portfolio.recorded
+    assert (row["symbol"], row["side"], row["status"]) == ("BTC/USDC", "sell", "filled")
+    assert (row["direction"], row["perp"], row["usd_value"]) == ("long", False, pytest.approx(3_000.0))
+
+
+def test_a_dry_run_places_and_records_nothing(hl_portfolio, monkeypatch):
+    ex = FakeHyperliquid()
+    monkeypatch.setattr(pf, "create_hyperliquid", lambda *a: ex)
+
+    out = hl_portfolio.execute_rebalance(dry_run=True)
+
+    assert "Rebalance DRY RUN" in out
+    assert "📋 BUY `0.02` BTC/USDC" in out
+    assert (ex.orders, ex.leverage, hl_portfolio.recorded) == ([], [], [])
 
 
 def test_a_non_unified_account_trades_nothing(hl_portfolio, monkeypatch):
@@ -439,7 +475,7 @@ def test_holdings_count_an_oil_long_and_nothing_else_on_its_exchange():
     ({"WTI OIL"}, [None, "xyz"], 2.5, 300.0),
     (set(), [None], None, 500.0),  # an outage there cannot stop a book without oil
 ])
-def test_oil_positions_are_read_only_while_oil_is_tracked(monkeypatch, on_hyperliquid, tracked, asked, wti, usdc):
+def test_oil_positions_are_read_only_while_oil_is_tracked(monkeypatch, tracked, asked, wti, usdc):
     monkeypatch.setattr(balance_module, "HYPERLIQUID_ACCOUNT_ADDRESS", "0xabc")
     exchanges = []
 
@@ -453,17 +489,16 @@ def test_oil_positions_are_read_only_while_oil_is_tracked(monkeypatch, on_hyperl
         oil = {"position": {"coin": "xyz:CL", "szi": "2.5", "positionValue": "200.0"}}
         return FakeResponse({"assetPositions": [oil] if json.get("dex") else []})
     monkeypatch.setattr(balance_module.requests, "post", post)
-    b = Balance.__new__(Balance)
-    b._degraded = set()
+    b = Balance()
     b._extra_symbols = frozenset(tracked)
 
-    held = b.get_venue_balances()["hyperliquid"]
+    held = b.holdings()
 
     assert exchanges == asked
     assert (held.get("WTI OIL"), held["USDC"]) == (wti, usdc)
 
 
-def test_oil_is_priced_on_the_exchange_it_trades_on(monkeypatch, on_hyperliquid):
+def test_oil_is_priced_on_the_exchange_it_trades_on(monkeypatch):
     exchanges = []
 
     def post(url, json, timeout):
