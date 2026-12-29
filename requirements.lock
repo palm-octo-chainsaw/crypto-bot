@@ -152,8 +152,6 @@ pydantic-core==2.46.4
     # via pydantic
 pyee==13.0.1
     # via playwright
-pyotp==2.10.0
-    # via -r requirements.txt
 python-dotenv==1.1.0
     # via -r requirements.txt
 python-telegram-bot[job-queue]==22.0

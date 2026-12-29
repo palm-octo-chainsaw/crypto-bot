@@ -62,7 +62,6 @@ class FakeLocator:
         return self._handles[index]
 
 
-EMPTY = lambda: FakeLocator(handles=[])
 
 
 def _message_id(posted="2026-04-07 10:30"):

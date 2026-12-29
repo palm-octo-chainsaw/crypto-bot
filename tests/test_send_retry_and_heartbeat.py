@@ -193,6 +193,19 @@ async def test_error_handler_stays_quiet_on_network_errors(fake_context, fake_up
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("error, traceback", [
+    (NetworkError("name resolution failed"), False), (BadRequest("can't parse entities"), True)])
+async def test_an_outage_of_telegram_is_one_line_in_the_log(fake_context, caplog, error, traceback):
+    """Polling reports every failed try here: 2379 tracebacks since September."""
+    fake_context.error = error
+
+    await ch.error_handler(None, fake_context)
+
+    [record] = caplog.records
+    assert bool(record.exc_info) is traceback
+
+
+@pytest.mark.asyncio
 async def test_error_handler_handles_update_without_message(fake_context):
     fake_context.error = ValueError("boom")
 

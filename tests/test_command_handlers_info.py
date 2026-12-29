@@ -44,22 +44,6 @@ def test_version_uses_env_when_set(monkeypatch, fixed_started):
     assert "Version: `v1.2.3`" in section
 
 
-def test_poller_section_shows_paused_when_credentials_invalid(monkeypatch):
-    monkeypatch.setattr(ch, "_credentials_invalid", True)
-    monkeypatch.setattr(ch, "_last_poll_status", "paused (invalid credentials)")
-    out = "\n".join(ch._format_poller_section(datetime.now(timezone.utc)))
-    assert "Paused" in out
-    assert "invalid" in out
-
-
-def test_poller_section_shows_cooldown(monkeypatch):
-    now = datetime.now(timezone.utc)
-    monkeypatch.setattr(ch, "_rate_limit_until", now + timedelta(minutes=20))
-    out = "\n".join(ch._format_poller_section(now))
-    assert "Cooldown:" in out
-    assert "20 min" in out
-
-
 def test_signal_section_empty_when_no_db(monkeypatch):
     monkeypatch.setattr(ch, "get_latest_allocations", lambda: None)
     monkeypatch.setattr(ch, "get_latest_message_timestamp", lambda: None)

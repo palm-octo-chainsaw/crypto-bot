@@ -90,11 +90,6 @@ def fake_context():
 
 
 @pytest.fixture
-def fake_message():
-    return FakeMessage()
-
-
-@pytest.fixture
 def fake_update():
     return FakeUpdate()
 
@@ -106,8 +101,6 @@ def reset_command_handler_state(monkeypatch):
     import portfolio
     from utils import command_handlers as ch
 
-    monkeypatch.setattr(ch, "_credentials_invalid", False)
-    monkeypatch.setattr(ch, "_rate_limit_until", None)
     monkeypatch.setattr(ch, "_scrape_failure_count", 0)
     monkeypatch.setattr(ch, "_poll_failure_count", 0)
     monkeypatch.setattr(ch, "_poll_success_count", 0)

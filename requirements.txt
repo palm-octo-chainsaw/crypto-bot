@@ -5,4 +5,3 @@ web3==7.11.0
 python-dotenv==1.1.0
 ccxt==4.5.75
 playwright==1.62.0
-pyotp==2.10.0
