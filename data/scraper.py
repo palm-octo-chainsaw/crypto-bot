@@ -5,16 +5,28 @@ import logging
 import os
 import re
 import tempfile
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from itertools import groupby
 from playwright.async_api import async_playwright, TimeoutError as PwTimeout
-import pyotp
 
-from constants import TRW_EMAIL, TRW_PASSWORD, TRW_TOTP_SECRET, TRW_SIGNAL_URL
+from constants import TRW_SIGNAL_URL
 
 logger = logging.getLogger(__name__)
 
 SIGNAL_MARKER = "rsps signal"
+# How a message is recognised as a signal. Since 2026-12-28 it titles a long and a
+# short book apart: "RSPS Long Signal", "RSPS Short Signal", then what they net to.
+SIGNAL_TITLE = re.compile(r"\brsps\s+(?:(?P<side>long|short)\s+)?signal\b", re.IGNORECASE)
+BOOK_TITLE = re.compile(
+    r"^\W*(?P<book>net rsps|rsps long|rsps short) signal\s*:\W*$", re.IGNORECASE | re.MULTILINE)
+SIGNAL_END = re.compile(r"Executive Summary|Associated Data", re.IGNORECASE)
+# One whole line of a book, "2.7% WTI OIL": the name may be several words. It ends
+# up in Telegram messages sent as Markdown, which an underscore would break.
+BOOK_LINE = re.compile(
+    r"\W*?(?P<sign>[-−])?(?P<pct>\d*\.?\d+)% (?P<name>[A-Za-z0-9][A-Za-z0-9 &/.-]*?)\W*")
+# What a book states it adds up to: "Gross long: 10.0%".
+BOOK_TOTAL = re.compile(r"\W*(?:gross|total)\b(?P<label>[^%\d]*)(?P<pct>\d*\.?\d+)%\W*", re.IGNORECASE)
+EMPTY_BOOK = re.compile(r"\b(?:no|none|flat|cash)\b", re.IGNORECASE)
 # A sign attached to the number ("-10% SOL") marks a short; a bullet ("- 40% BTC")
 # is kept apart from it by its space. A direction word between the percentage and
 # the coin ("10% Short SOL") is skipped, so the coin is read rather than the word.
@@ -30,7 +42,7 @@ DIRECTION_WORD = re.compile(r"(?:long|short)(?:s|ed|ing)?", re.IGNORECASE)
 # A line that is only a heading ("Shorts:", "🔻 Short positions") sets the side of
 # the allocations below it, up to the next such heading.
 DIRECTION_HEADER = re.compile(
-    r"^[^\w\n]*(?P<side>long|short)s?(?:[ \t]+(?:positions?|allocations?|side))?[^\w\n]*$",
+    r"^[^\w\n]*(?P<side>long|short)s?(?:[ \t]+(?:positions?|allocations?|side|module))?[^\w\n]*$",
     re.IGNORECASE | re.MULTILINE,
 )
 # The signal's combined book. The modules above it list the same positions again,
@@ -64,6 +76,15 @@ class TRWInvalidCredentialsError(RuntimeError):
     """TRW login rejected the supplied email/password."""
 
 
+class TRWLoginRequiredError(RuntimeError):
+    """There is no session TRW accepts. Its login form asks to verify a human, so only
+    a login by hand can make one."""
+
+    def __init__(self, problem: str):
+        super().__init__(f"{problem}. Log in by hand with `python -m scripts.trw_login`, "
+                         "then copy the session it saves to the bot.")
+
+
 class AmbiguousSignalError(ValueError):
     """The signal's text does not say which way a position goes.
 
@@ -77,18 +98,23 @@ DEBUG_DIR = os.getenv("TRW_DEBUG_DIR", tempfile.gettempdir())
 os.makedirs(DEBUG_DIR, exist_ok=True)
 DEBUG_SCREENSHOT = os.path.join(DEBUG_DIR, "trw_debug.png")
 BANNER_WAIT_MS = 20000
-# TRW renders message times in the browser's timezone and dates in its locale.
-# Pinning both keeps "Today at 3:09 AM" and "04/07/2026" parseable as UTC,
-# whatever the host is set to.
+CHANNEL_WAIT_MS = 20000
+MESSAGE = "[data-message-id]"
+# Always on the page, and inert while the channel already shows its latest messages.
+JUMP_BUTTON = 'button[data-pill-kind="jump"]:not([inert])'
+# Buttons and banners are found by their English text, so the locale is pinned
+# whatever the host is set to. UTC makes a debug screenshot match the logs. Only the
+# messages near the viewport are rendered, so a tall one keeps a signal in reach when
+# other posts follow it.
 BROWSER_CONTEXT = {
-    "viewport": {"width": 1280, "height": 900},
+    "viewport": {"width": 1280, "height": 4000},
     "user_agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
                   "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
     "timezone_id": "UTC",
     "locale": "en-US",
 }
-# The scheduled poll and a manual /signal can scrape at once; both read and write
-# the saved session, so a read could load a half-written state.json.
+# The scheduled poll and a manual /fetch_signal can scrape at once, and one browser
+# at a time is enough for the host.
 _SESSION_LOCK = asyncio.Lock()
 
 
@@ -156,6 +182,9 @@ def parse_signal(text: str) -> dict[str, float]:
     Raises AmbiguousSignalError when the text does not say which way a position
     goes, or names one coin on both sides.
     """
+    if any(title.group("side") for title in SIGNAL_TITLE.finditer(text)):
+        return _parse_split_signal(text)
+
     section = _signal_section(text)
     if section is None:
         return {}
@@ -183,9 +212,108 @@ def parse_signal(text: str) -> dict[str, float]:
 
     if shorts:
         logger.info("Signal shorts %s", ", ".join(f"{s} {pct:.2f}%" for s, pct in shorts.items()))
+    return _signed(longs, shorts, factor)
+
+
+def _signed(longs: dict[str, float], shorts: dict[str, float], factor: float) -> dict[str, float]:
+    """Both sides as one {coin: weight}, scaled by `factor`, the shorts negative."""
     allocations = {symbol: pct * factor for symbol, pct in longs.items()}
     allocations.update({symbol: -pct * factor if pct else 0.0 for symbol, pct in shorts.items()})
     return allocations
+
+
+def _parse_split_signal(text: str) -> dict[str, float]:
+    """Read a signal that lists its long and short books under separate titles.
+
+    The two need not fill the portfolio: 10% long and 5% short leaves 85% in USDC.
+    Scaling them up to 100%, as a signal with a single book is, would take positions
+    several times the size called for.
+    """
+    books = _split_books(text)
+    if not {"rsps long", "rsps short"} <= books.keys():
+        raise AmbiguousSignalError("Can't find both the long and the short book of the signal")
+    if "%" in books.get("net rsps", ""):
+        # Not seen yet, so whether it lists the whole book or only the overlap is a guess.
+        raise AmbiguousSignalError(f"Signal nets its books: {books['net rsps'].strip()!r}")
+
+    longs = _read_book("long", books["rsps long"])
+    shorts = _read_book("short", books["rsps short"])
+    # The cash is whatever the positions leave over, whether it is listed or not.
+    longs.pop(STABLE, None)
+    shorts.pop(STABLE, None)
+    both = sorted(longs.keys() & shorts.keys())
+    if both:
+        raise AmbiguousSignalError(f"Signal lists {', '.join(both)} as both long and short")
+
+    gross = sum(longs.values()) + sum(shorts.values())
+    if gross > 100:
+        logger.warning("Signal's books add up to %.2f%%; normalizing to 100%%", gross)
+    allocations = _signed(longs, shorts, min(1.0, 100 / gross) if gross else 1.0)
+    allocations[STABLE] = round(max(100 - gross, 0.0), 6)
+    logger.info("Signal is %.2f%% long and %.2f%% short, the rest %s",
+                sum(longs.values()), sum(shorts.values()), STABLE)
+    return allocations
+
+
+def _split_books(text: str) -> dict[str, str]:
+    """The text under each of the signal's titles, keyed by the title."""
+    titles = list(BOOK_TITLE.finditer(text))
+    # A correction quotes the signal it replaces above its own, so the last one counts.
+    first = max((i for i, title in enumerate(titles) if title.group("book").lower() == "rsps long"),
+                default=len(titles))
+    titles = titles[first:]
+    ends = [title.start() for title in titles[1:]] + [len(text)]
+    return {title.group("book").lower(): SIGNAL_END.split(text[title.end():end])[0]
+            for title, end in zip(titles, ends)}
+
+
+def _read_book(side: str, section: str) -> dict[str, float]:
+    """One book as {coin: positive weight}, checked against the total it states.
+
+    A line that can't be read refuses the signal: skipping it would drop a position.
+    """
+    book: dict[str, float] = {}
+    stated = None
+    for line in section.splitlines():
+        line = " ".join(line.split())
+        if "%" not in line:
+            continue
+        if total := BOOK_TOTAL.fullmatch(line):
+            if _other_side(side) in total.group("label").lower():
+                raise AmbiguousSignalError(f"Signal's {side} book has a line of the other: {line!r}")
+            stated = float(total.group("pct"))
+            continue
+        symbol, pct = _book_line(side, line)
+        book[symbol] = book.get(symbol, 0.0) + pct
+    if not book and stated is None and not EMPTY_BOOK.search(section):
+        raise AmbiguousSignalError(f"Signal's {side} book has no positions and does not say it is flat")
+
+    # Every figure is rounded to 0.1, so a sum can be off by half of that for each.
+    # Cash is a line of the book, but no position, so the total may leave it out.
+    positions = sum(pct for symbol, pct in book.items() if symbol != STABLE)
+    slack = 0.05 * (len(book) + 1) + 1e-6
+    if stated is not None and min(abs(positions - stated), abs(sum(book.values()) - stated)) > slack:
+        raise AmbiguousSignalError(
+            f"Signal's {side} positions add up to {positions:.2f}%, not the {stated:.2f}% it states")
+    return book
+
+
+def _other_side(side: str) -> str:
+    return "short" if side == "long" else "long"
+
+
+def _book_line(side: str, line: str) -> tuple[str, float]:
+    """(coin, weight) of one line of a book, refusing one that contradicts the book's side."""
+    match = BOOK_LINE.fullmatch(line)
+    if not match or (match.group("sign") and side == "long"):
+        raise AmbiguousSignalError(f"Can't read this line of the {side} book: {line!r}")
+    # "2.1% XRP SHORT" repeats the side of the book it is in.
+    name = " ".join(word for word in match.group("name").split() if word.lower() != side)
+    if name.lower() in CASH_ALIASES | {STABLE.lower()}:
+        return STABLE, float(match.group("pct"))
+    if not name or name != name.upper() or {"LONG", "SHORT", "FLAT"} & set(name.split()):
+        raise AmbiguousSignalError(f"Can't read this line of the {side} book: {line!r}")
+    return name, float(match.group("pct"))
 
 
 def _fund_shorts_from_cash(longs: dict[str, float], shorts: dict[str, float]) -> None:
@@ -255,93 +383,6 @@ def _add_allocation(books: dict[bool, dict[str, float]], match: re.Match,
     book[symbol] = book.get(symbol, 0.0) + pct
 
 
-async def _login(page) -> None:
-    """Perform full login flow: email/password + TOTP."""
-    logger.info("[TRW] Navigating to login form...")
-    # The landing page links to the login form on a separate route via an anchor
-    # ("Log in to your account", href "/auth/login" -> redirects to /login/auth).
-    # Earlier text locators matched a non-navigating "LOGIN" element and left us on
-    # the landing page, where no input fields exist. Target the anchor by href and
-    # wait for the form route so the email field is actually present.
-    login_link = page.locator('a[href*="/auth/login"]')
-    await login_link.first.wait_for(timeout=10000)
-    await login_link.first.click()
-    await page.wait_for_url("**/login/auth**", timeout=15000)
-
-    logger.info("[TRW] Filling login form...")
-    email_input = page.locator('input[type="email"], input[name="email"], input[placeholder*="mail"], input[placeholder*="Email"]')
-    try:
-        await email_input.first.wait_for(timeout=15000)
-    except PwTimeout:
-        try:
-            await page.screenshot(path=DEBUG_SCREENSHOT, full_page=False)
-            logger.error("[TRW] Login form did not appear — screenshot saved to %s", DEBUG_SCREENSHOT)
-        except Exception:
-            logger.exception("[TRW] Login form did not appear and screenshot capture failed")
-        raise
-    await email_input.first.fill(TRW_EMAIL)
-
-    password_input = page.locator('input[type="password"]')
-    await password_input.first.wait_for(timeout=5000)
-    await password_input.first.fill(TRW_PASSWORD)
-
-    # Target the button element specifically: the modal heading "Log In To The Real World"
-    # also matches loose "Log In" text in DOM order, so a text-only locator clicks the heading.
-    submit_btn = page.locator('button:has-text("Log In"), button[type="submit"]').first
-    await submit_btn.click()
-    await page.wait_for_timeout(5000)
-
-    rate_limit_banner = page.locator("text=/Too many (requests|failed login)/i")
-    if await rate_limit_banner.count() > 0 and await rate_limit_banner.first.is_visible():
-        banner_text = (await rate_limit_banner.first.inner_text()).strip()
-        await page.screenshot(path=DEBUG_SCREENSHOT, full_page=False)
-        retry_match = re.search(r"(\d{1,4}) minute", banner_text, re.IGNORECASE)
-        retry_after = int(retry_match.group(1)) if retry_match else None
-        raise TRWRateLimitError(
-            f"TRW login rate-limited: {banner_text}",
-            retry_after_minutes=retry_after,
-        )
-
-    invalid_creds_banner = page.locator("text=/Invalid credentials/i")
-    if await invalid_creds_banner.count() > 0 and await invalid_creds_banner.first.is_visible():
-        banner_text = (await invalid_creds_banner.first.inner_text()).strip()
-        await page.screenshot(path=DEBUG_SCREENSHOT, full_page=False)
-        raise TRWInvalidCredentialsError(f"TRW login rejected: {banner_text}")
-
-    logger.info("[TRW] Entering TOTP code...")
-    totp = pyotp.TOTP(TRW_TOTP_SECRET)
-    code = totp.now()
-
-    totp_input = None
-    for selector in [
-        'input[inputmode="numeric"]',
-        'input[type="tel"]',
-        'input[type="number"]',
-        'input[autocomplete="one-time-code"]',
-        'input[placeholder*="code" i]',
-        'input:not([type="email"]):not([type="password"])',
-    ]:
-        candidate = page.locator(selector)
-        if await candidate.count() > 0 and await candidate.first.is_visible():
-            totp_input = candidate.first
-            break
-
-    if totp_input is None:
-        await page.screenshot(path=DEBUG_SCREENSHOT, full_page=False)
-        raise RuntimeError(f"Could not find TOTP input field. Check {DEBUG_SCREENSHOT}")
-
-    await totp_input.wait_for(timeout=10000)
-    await totp_input.click()
-    await page.keyboard.type(code, delay=100)
-    await page.wait_for_timeout(1000)
-
-    # No button[type=submit] fallback: the hidden Log In form is still in DOM
-    # behind the TOTP modal, so a generic submit selector would match the wrong button.
-    confirm_btn = page.locator('button:has-text("Confirm")').first
-    await confirm_btn.click(force=True)
-    await page.wait_for_timeout(5000)
-
-
 async def _device_limit_showing(page) -> bool:
     return await page.get_by_text("Device Limit Reached", exact=False).count() > 0
 
@@ -386,8 +427,7 @@ async def _clear_device_limit(page) -> None:
     """Clear the device-limit modal if it is up, and reload the channel behind it.
 
     Raises when the modal survives the reload: extraction would otherwise find
-    no messages and fail with an error that hides the cause, and a fresh login
-    would save the blocked session for the next run to reuse.
+    no messages and fail with an error that hides the cause.
     """
     if not await _device_limit_showing(page):
         return
@@ -399,50 +439,18 @@ async def _clear_device_limit(page) -> None:
         raise RuntimeError(f"TRW device limit modal would not clear. Check {DEBUG_SCREENSHOT}")
 
 
-def _normalize_timestamp(raw: str) -> str:
-    """Convert TRW's relative timestamps into stable absolute strings.
+def _posted_at(message_id: str | None) -> str | None:
+    """When a message was posted, as "2026-04-18 03:09" UTC.
 
-    Examples:
-        "Today at 3:09 AM"     -> "2026-04-18 03:09"
-        "Yesterday at 11:30 PM" -> "2026-04-17 23:30"
-        "04/07/2026"            -> "2026-04-07"
-
-    Relies on the browser rendering in UTC and en-US (see BROWSER_CONTEXT).
+    Its ID is a ULID, whose first ten characters are the time in milliseconds. The
+    page itself only shows a time of day.
     """
-    now = datetime.now(timezone.utc)
-    lower = raw.lower().strip()
-
-    # "Today at 3:09 AM" / "Yesterday at 11:30 PM"
-    m = re.match(r"(today|yesterday)\s+at\s+(.+)", lower)
-    if m:
-        day_label, time_str = m.group(1), m.group(2).strip()
-        base = now if day_label == "today" else now - timedelta(days=1)
-        for fmt in ("%I:%M %p", "%I:%M%p", "%H:%M"):
-            try:
-                t = datetime.strptime(time_str, fmt)
-                return base.strftime("%Y-%m-%d") + t.strftime(" %H:%M")
-            except ValueError:
-                continue
-        return base.strftime("%Y-%m-%d") + f" {time_str}"
-
-    # "04/07/2026" (MM/DD/YYYY)
-    try:
-        dt = datetime.strptime(raw.strip(), "%m/%d/%Y")
-        return dt.strftime("%Y-%m-%d")
-    except ValueError:
-        pass
-
-    return raw
-
-
-async def _extract_timestamp(element) -> str | None:
-    """Extract the posted-at timestamp from a TRW chat message element."""
-    loc = element.locator("span.opacity-50")
-    if await loc.count() > 0:
-        text = (await loc.first.inner_text()).strip()
-        if text:
-            return _normalize_timestamp(text)
-    return None
+    if not re.fullmatch(r"[0-7][0-9A-HJKMNP-TV-Z]{25}", message_id or ""):
+        return None
+    millis = 0
+    for char in message_id[:10]:
+        millis = millis * 32 + "0123456789ABCDEFGHJKMNPQRSTVWXYZ".index(char)
+    return datetime.fromtimestamp(millis / 1000, timezone.utc).strftime("%Y-%m-%d %H:%M")
 
 
 async def _message_body_text(element) -> str:
@@ -469,31 +477,24 @@ async def _message_body_text(element) -> str:
 
 async def _extract_signal(page) -> tuple[dict[str, float], str | None]:
     """Extract RSPS signal from the loaded channel page."""
-    messages = page.locator('[class*="message"], [class*="chat"], [class*="post"]')
+    messages = page.locator(MESSAGE)
     count = await messages.count()
     logger.info("[TRW] Found %d message elements", count)
 
     signal_text = None
     signal_time = None
-    signal_element = None
     # The newest 20 messages; range()'s stop is exclusive.
     for idx in range(count - 1, max(count - 21, -1), -1):
         element = messages.nth(idx)
         text = await _message_body_text(element)
-        if SIGNAL_MARKER in text.lower():
+        if SIGNAL_TITLE.search(text):
             signal_text = text
-            signal_element = element
-            signal_time = await _extract_timestamp(signal_element)
+            signal_time = _posted_at(await element.get_attribute("data-message-id"))
             logger.info("[TRW] Found signal message at index %d (posted: %s)", idx, signal_time)
             break
 
-    if not signal_text:
-        body_text = await page.inner_text("body")
-        if SIGNAL_MARKER in body_text.lower():
-            start = body_text.lower().index(SIGNAL_MARKER)
-            signal_text = body_text[start:]
-            logger.info("[TRW] Found signal in page body text")
-
+    # No fallback to the page's whole text: notifications and older messages quote
+    # past signals there, and one of those would be traded as the latest.
     if not signal_text:
         await page.screenshot(path=DEBUG_SCREENSHOT, full_page=False)
         raise RuntimeError(f"Could not find RSPS signal on page. Check {DEBUG_SCREENSHOT}")
@@ -529,85 +530,66 @@ async def _is_logged_out(page) -> bool:
     return False
 
 
-async def _open_channel(p, *, save_session: bool = True):
-    """Open signal channel, handling login and device limits. Returns (browser, context, page).
+async def _wait_for_channel_or_login(page) -> None:
+    """Wait until the page shows messages or the login form.
 
+    An expired session stays on the channel's URL for a few seconds before the
+    redirect, and would pass for a live one until then.
+    """
+    try:
+        await page.locator(f'{MESSAGE}, input[type="password"]').first.wait_for(
+            state="attached", timeout=CHANNEL_WAIT_MS)
+    except PwTimeout:
+        logger.warning("[TRW] Neither messages nor a login form after %ds", CHANNEL_WAIT_MS // 1000)
+
+
+async def _open_channel(p):
+    """Open the signal channel with the saved session. Returns (browser, context, page).
+
+    Raises TRWLoginRequiredError when there is no session, or TRW no longer accepts it.
     The browser is the caller's to close only once this returns; on any failure
     it is closed here, since the caller never receives it.
     """
-    session_path = os.path.abspath(SESSION_DIR)
-    state_file = os.path.join(session_path, "state.json")
+    state_file = os.path.join(os.path.abspath(SESSION_DIR), "state.json")
+    if not os.path.isfile(state_file):
+        raise TRWLoginRequiredError("No TRW session saved")
 
-    browser = None
+    browser = await p.chromium.launch(headless=True)
     try:
-        # Try reusing saved session first
-        if os.path.isfile(state_file):
-            logger.info("[TRW] Reusing saved session...")
-            browser = await p.chromium.launch(headless=True)
-            context = await browser.new_context(storage_state=state_file, **BROWSER_CONTEXT)
-            page = await context.new_page()
-            await page.goto(TRW_SIGNAL_URL, wait_until="domcontentloaded", timeout=60000)
-            await page.wait_for_timeout(3000)
-
-            # Check if we're still logged in. A live session stays on the /chat/ route;
-            # an expired one redirects to the login form ("Log In To The Real World" with
-            # email/password inputs). Detect via several signals rather than one brittle
-            # text match — the prior "LOGIN TO YOUR ACCOUNT" string no longer matches the
-            # current login page, which left expired sessions undetected (0 messages found).
-            if await _is_logged_out(page):
-                logger.info("[TRW] Session expired, logging in again...")
-                await browser.close()
-                browser = None
-            else:
-                await _clear_device_limit(page)
-                return browser, context, page
-
-        # Fresh login
-        browser = await p.chromium.launch(headless=True)
-        context = await browser.new_context(**BROWSER_CONTEXT)
+        context = await browser.new_context(storage_state=state_file, **BROWSER_CONTEXT)
         page = await context.new_page()
         await page.goto(TRW_SIGNAL_URL, wait_until="domcontentloaded", timeout=60000)
-        await _login(page)
-
+        await _wait_for_channel_or_login(page)
+        if await _is_logged_out(page):
+            raise TRWLoginRequiredError("TRW session expired")
         await _clear_device_limit(page)
-
-        # Save session for reuse
-        if save_session:
-            os.makedirs(session_path, exist_ok=True)
-            await context.storage_state(path=state_file)
-            logger.info("[TRW] Session saved to %s", session_path)
-
         return browser, context, page
     except BaseException:
-        if browser is not None:
-            await browser.close()
+        await browser.close()
         raise
 
 
 async def _jump_to_latest(page) -> None:
-    """Click 'Viewing older messages' banner if present to jump to the latest messages.
+    """Click the "See present" button if active to jump to the latest messages.
 
     The channel can open on old history before the banner renders. A one-shot
     check on a slow load finds no banner, reads the old history as the latest,
     and returns a stale signal, so wait for the banner before concluding.
     """
-    btn = page.get_by_text("Viewing older messages", exact=False).first
+    btn = page.locator(JUMP_BUTTON).first
     try:
         await btn.wait_for(state="visible", timeout=BANNER_WAIT_MS)
     except PwTimeout:
-        logger.info("[TRW] No 'Viewing older messages' banner after %ds — assuming latest",
+        logger.info("[TRW] No 'See present' button after %ds — assuming latest",
                     BANNER_WAIT_MS // 1000)
         return
-    logger.info("[TRW] 'Viewing older messages' banner found — clicking to jump to latest")
+    logger.info("[TRW] 'See present' button found — clicking to jump to latest")
     # Chat input overlay can intercept pointer events; force the click past it.
     await btn.click(force=True)
     await page.wait_for_timeout(5000)
 
 
 async def fetch_signal() -> tuple[dict[str, float], str | None]:
-    if not all([TRW_EMAIL, TRW_PASSWORD, TRW_TOTP_SECRET]):
-        raise ValueError("TRW_EMAIL, TRW_PASSWORD, and TRW_TOTP_SECRET must be set in .env")
-
     async with _SESSION_LOCK:
         return await _fetch_signal()
 
