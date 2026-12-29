@@ -105,7 +105,8 @@ environment variable the bot expects.
 
 A `v*.*.*` tag push builds the image, commits the new tag into that repo, and
 ArgoCD rolls it out; CI then waits for the rollout and fails the release if the
-bot does not come up. Nothing runs `kubectl set image` any more.
+bot does not come up, or restarts within the next 90 seconds. Nothing runs
+`kubectl set image` any more.
 
 `scripts/migrate_sqlite_to_pg.py` is retained from the one-time SQLite →
 Postgres cutover; the procedure it belonged to is in this repo's git history.

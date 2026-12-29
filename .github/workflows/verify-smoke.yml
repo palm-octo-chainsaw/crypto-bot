@@ -141,18 +141,31 @@ jobs:
         env:
           KUBECONFIG: ${{ runner.temp }}/kubeconfig
         run: |
-          KC="kubectl -n default"
-          attempts=3
-          for i in $(seq 1 "$attempts"); do
-            $KC get pods -l app=crypto-bot -o wide
-            phase=$($KC get pod -l app=crypto-bot -o jsonpath='{.items[0].status.phase}')
-            ready=$($KC get pod -l app=crypto-bot -o jsonpath='{.items[0].status.containerStatuses[0].ready}')
-            echo "attempt $i/$attempts: phase=$phase ready=$ready"
-            if [ "$phase" = "Running" ] && [ "$ready" = "true" ]; then
-              echo "Deploy successful: crypto-bot is Running and ready."
-              exit 0
+          KC="kubectl -n default --request-timeout=10s"
+          watch=90
+          deadline=$(( $(date +%s) + 300 ))
+          up_since=""
+          while [ "$(date +%s)" -lt "$deadline" ]; do
+            read -r phase ready restarts <<< "$($KC get pods -l app=crypto-bot \
+              -o jsonpath='{.items[0].status.phase} {.items[0].status.containerStatuses[0].ready} {.items[0].status.containerStatuses[0].restartCount}')"
+            now=$(date +%s)
+            echo "phase=$phase ready=$ready restarts=$restarts"
+            if [ "${restarts:-0}" -gt 0 ]; then
+              echo "::error::crypto-bot has restarted since the rollout (restarts=$restarts)"
+              $KC get pods -l app=crypto-bot -o wide
+              exit 1
             fi
-            [ "$i" -lt "$attempts" ] && sleep 10
+            if [ "$phase" = "Running" ] && [ "$ready" = "true" ]; then
+              up_since=${up_since:-$now}
+              if [ $(( now - up_since )) -ge "$watch" ]; then
+                echo "Deploy successful: crypto-bot stayed up for ${watch}s."
+                exit 0
+              fi
+            else
+              up_since=""
+            fi
+            sleep 10
           done
-          echo "::error::crypto-bot did not reach a successful state after $attempts checks (phase=$phase ready=$ready)"
+          echo "::error::crypto-bot did not stay up for ${watch}s in a row (phase=$phase ready=$ready)"
+          $KC get pods -l app=crypto-bot -o wide
           exit 1
