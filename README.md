@@ -124,15 +124,23 @@ Postgres cutover; the procedure it belonged to is in this repo's git history.
 | `/set_target SYMBOL PCT` | Update a target (e.g. `/set_target BTC 40`) |
 | `/rebalance` | Preview rebalancing trades (dry run) |
 | `/rebalance live` | Execute real market orders on Hyperliquid |
-| `/fetch_signal` | Fetch latest RSPS signal and update targets |
+| `/fetch_signal` | Fetch latest RSPS signal and update targets; the next signal check trades it |
+| `/puller start\|stop` | Turn the signal checks on or off, also across restarts |
 | `/status` | Show scheduled poller status |
 | `/performance [24h\|7d\|30d\|all]` | Portfolio value change over a window |
+
+A command that waited more than 5 minutes, because the bot was down or busy, is not run any more: the
+bot says so instead. Editing a message does not run its command again.
+
+`/performance` measures from hourly snapshots. When the last one before a window is much older than its
+start, the line says how much time it really covers.
 
 ## Degraded balance reads
 
 When Hyperliquid can't be read, `data/balance.py` falls back to `0.0`, which is indistinguishable
-from an empty account. `Balance.degraded` records that, and two things follow from it:
+from an empty account. `Balance.degraded` records that, and three things follow from it:
 
+- **Values are not shown.** `/total`, `/balance` and `/performance` say that the account can't be read.
 - **Rebalancing is refused outright.** Holdings that read `0.0` look like they were already sold, and
   trading on that moves the rest of the book toward a portfolio that doesn't exist.
 - **Snapshots** are marked `partial`. Partial rows are kept for the audit trail and excluded from
@@ -212,6 +220,8 @@ The bot polls TRW for new RSPS signals every 15 minutes. Each signal is stored w
 When a new signal is detected, targets are updated. One that changes any weight, long or short, is traded however small the change; orders below the minimum are still skipped as dust. One that only repeats the last signal is traded if an asset has drifted more than 3% from its target.
 
 A signal that could not be traded, because balances or prices could not be read or every order was refused, stays pending. Each poll tries it again until it works, also after a restart. The chat is told about the first failure and about the trades once they go out.
+
+Three failed checks in a row, whether TRW or the database fails, are reported in the chat. A message that Telegram can't take waits in memory and is sent, marked as late, once it can.
 
 ### Logging in to TRW
 

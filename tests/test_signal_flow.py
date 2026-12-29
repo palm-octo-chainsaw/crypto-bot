@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from telegram.error import NetworkError
 
 from utils import command_handlers as ch
 from data.scraper import TRWInvalidCredentialsError, TRWRateLimitError
@@ -160,21 +161,28 @@ async def test_fetch_signal_reports_unchanged_signal(monkeypatch, fake_context):
 
 
 @pytest.mark.asyncio
-async def test_fetch_signal_applies_new_signal(monkeypatch, fake_context, stub_portfolio, new_signal):
+@pytest.mark.parametrize("polling, said", [
+    (True, "the next signal check does that"), (False, "/rebalance live trades it")])
+async def test_fetch_signal_applies_new_signal(
+        monkeypatch, fake_context, stub_portfolio, new_signal, polling, said):
     applied = {}
     monkeypatch.setattr(ch, "_apply_allocations", lambda allocs: applied.update(allocs=allocs))
     recorded = {}
     monkeypatch.setattr(ch, "record_signal",
-                        lambda allocs, message_timestamp=None, pending=False: recorded.update(ts=message_timestamp))
+                        lambda allocs, message_timestamp=None, pending=False: recorded.update(
+                            ts=message_timestamp, pending=pending))
+    if polling:
+        ch.schedule_polling(fake_context.job_queue, first=10)
     update = _make_update()
 
     await ch.fetch_signal(update, fake_context)
 
     assert applied["allocs"] == new_signal
-    assert recorded["ts"] == "2026-04-30 10:00"
+    assert recorded == {"ts": "2026-04-30 10:00", "pending": True}
     out = _replies(update)[-1]
     assert "Targets updated" in out
     assert "BTC: 70.0%" in out
+    assert said in out
 
 
 @pytest.mark.asyncio
@@ -242,8 +250,49 @@ async def test_poll_signal_alerts_only_on_the_third_consecutive_failure(monkeypa
     await ch.poll_signal(fake_context)
 
     assert ch._scrape_failure_count == ch.SCRAPE_FAILURE_ALERT_THRESHOLD
-    assert "scrape failing" in fake_context.bot.sent[0]
-    assert ch._last_poll_status == "scrape failed: RuntimeError"
+    [alert] = fake_context.bot.sent
+    assert "3 in a row" in alert
+    assert "RuntimeError: selenium died" in alert
+    assert ch._last_poll_status == "check failed: RuntimeError"
+
+    await ch.poll_signal(fake_context)
+    assert len(fake_context.bot.sent) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_alert_arrives_late_when_telegram_is_down_too(monkeypatch, fake_context):
+    """One DNS outage cuts off both: 13 of 21 of these alerts were lost."""
+    async def down(**kwargs):
+        raise NetworkError("name resolution failed")
+    monkeypatch.setattr(ch, "SEND_RETRY_BASE_DELAY_SECONDS", 0)
+    monkeypatch.setattr(ch, "_write_heartbeat", lambda: None)
+    monkeypatch.setattr(ch, "scrape_signal", _scraper_raising(RuntimeError("ERR_NAME_NOT_RESOLVED")))
+    send, fake_context.bot.send_message = fake_context.bot.send_message, down
+    for _ in range(4):
+        await ch.poll_signal(fake_context)
+    await ch.heartbeat(fake_context)
+
+    fake_context.bot.send_message = send
+    await ch.heartbeat(fake_context)
+
+    [alert] = fake_context.bot.sent
+    assert "Sent late" in alert
+    assert "3 in a row" in alert
+
+
+@pytest.mark.asyncio
+async def test_a_database_outage_counts_as_failed_checks(monkeypatch, fake_context, new_signal):
+    """TRW answers all along, so the streak must not end before the database has, too."""
+    def down():
+        raise RuntimeError("connection refused")
+    monkeypatch.setattr(ch, "signal_is_pending", down)
+    for _ in range(3):
+        await ch.poll_signal(fake_context)
+
+    [alert] = fake_context.bot.sent
+    assert "RuntimeError: connection refused" in alert
+    assert ch._last_poll_status == "check failed: RuntimeError"
+    assert (ch._poll_failure_count, ch._poll_success_count) == (3, 0)
 
 
 @pytest.mark.asyncio
@@ -253,7 +302,7 @@ async def test_poll_signal_announces_recovery_after_failures(monkeypatch, fake_c
 
     await ch.poll_signal(fake_context)
 
-    assert "recovered" in fake_context.bot.sent[0]
+    assert "work again, after 3 failures" in fake_context.bot.sent[0]
     assert ch._scrape_failure_count == 0
     assert ch._last_poll_status == "no allocations parsed"
 

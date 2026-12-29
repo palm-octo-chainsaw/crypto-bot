@@ -104,19 +104,47 @@ async def test_the_next_signal_is_reported_again_when_it_fails_too(book, stored,
 
 
 @pytest.mark.asyncio
-async def test_a_failed_announcement_does_not_cost_the_trade(book, stored, fake_context, monkeypatch):
+async def test_a_signal_is_traded_and_reported_late_while_telegram_is_down(book, stored, fake_context, monkeypatch):
     async def down(**kwargs):
         raise NetworkError("telegram down")
     monkeypatch.setattr(ch, "SEND_RETRY_BASE_DELAY_SECONDS", 0)
-    send = fake_context.bot.send_message
-    fake_context.bot.send_message = down
-    with pytest.raises(NetworkError):
-        await ch.poll_signal(fake_context)
-    book.execute_rebalance.assert_not_called()
+    send, fake_context.bot.send_message = fake_context.bot.send_message, down
 
-    fake_context.bot.send_message = send
     await ch.poll_signal(fake_context)
 
+    book.execute_rebalance.assert_called_once_with(dry_run=False)
+    fake_context.bot.send_message = send
+    await ch._deliver_outbox(fake_context.bot)
+    announcement, result = fake_context.bot.sent
+    assert "New RSPS Signal" in announcement
+    assert "rebalance result" in result
+
+
+@pytest.mark.asyncio
+async def test_a_signal_first_seen_by_fetch_signal_is_traded_by_the_next_check(book, stored, fake_context, fake_update):
+    await ch.fetch_signal(fake_update, fake_context)
+    book.execute_rebalance.assert_not_called()
+
+    await ch.poll_signal(fake_context)
+
+    book.execute_rebalance.assert_called_once_with(dry_run=False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shown, posted", [(SIGNAL, "2026-12-29 10:00"), ({"ETH": 100.0}, "2026-12-01 10:00")])
+async def test_a_retry_points_the_targets_at_the_pending_signal(
+        book, stored, fake_context, monkeypatch, shown, posted):
+    """They are older than it when the bot stopped between storing one and the other."""
+    async def scrape():
+        return dict(shown), posted
+    applied = []
+    monkeypatch.setattr(ch, "scrape_signal", scrape)
+    monkeypatch.setattr(ch, "_apply_allocations", applied.append)
+    stored.update(allocations=dict(SIGNAL), time="2026-12-29 10:00", pending=True)
+
+    await ch.poll_signal(fake_context)
+
+    assert applied == [SIGNAL]
     book.execute_rebalance.assert_called_once_with(dry_run=False)
 
 
@@ -180,6 +208,22 @@ def test_a_live_rebalance_settles_the_signal_once_it_went_through(rebalancer, tr
     rebalancer.execute_rebalance(dry_run=False)
 
     assert rebalancer.settled == [True] * settles
+
+
+@pytest.mark.asyncio
+async def test_trades_are_reported_when_the_database_fails_after_them(
+        rebalancer, stored, fake_context, monkeypatch):
+    answers = iter([False])  # it still answers when the signal comes in
+    monkeypatch.setattr(ch, "signal_is_pending", lambda: next(answers))
+    monkeypatch.setattr(pf, "mark_signal_traded", MagicMock(side_effect=RuntimeError("database down")))
+    rebalancer.trades, rebalancer.send_rebalance = [FILLED], True
+    rebalancer.listener = lambda: "check summary"
+    monkeypatch.setattr(ch, "portfolio", rebalancer)
+
+    await ch.poll_signal(fake_context)
+
+    assert "✅ BUY `1.0` BTC/USDC" in fake_context.bot.sent[-1]
+    assert "missing from the history" in fake_context.bot.sent[-1]
 
 
 def test_a_refusal_or_a_dry_run_settles_nothing(rebalancer):

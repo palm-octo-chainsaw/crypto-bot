@@ -9,16 +9,21 @@ from utils import command_handlers as ch
 
 @pytest.fixture
 def fake_application(fake_context):
-    return SimpleNamespace(bot=fake_context.bot)
+    return SimpleNamespace(bot=fake_context.bot, job_queue=fake_context.job_queue)
 
 
 @pytest.mark.asyncio
-async def test_post_init_announces_the_bot_is_up(monkeypatch, fake_application):
+@pytest.mark.parametrize("polling, said", [(True, "polling TRW every 15 min"), (False, "puller is still stopped")])
+async def test_post_init_announces_the_bot_is_up(monkeypatch, fake_application, polling, said):
     monkeypatch.setattr(ch, "CHAT_ID", "42")
+    if polling:
+        ch.schedule_polling(fake_application.job_queue, first=10)
 
     await ch.post_init(fake_application)
 
-    assert any("Bot online" in msg for msg in fake_application.bot.sent)
+    [online] = fake_application.bot.sent
+    assert "Bot online" in online
+    assert said in online
     assert fake_application.bot.commands, "command menu should be registered on startup"
 
 

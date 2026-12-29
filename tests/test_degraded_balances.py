@@ -13,6 +13,7 @@ import data.balance as balance_module
 import data.database as database
 import portfolio as pf
 from data.balance import Balance
+from utils import command_handlers as ch
 
 
 def _portfolio(degraded: bool) -> pf.Portfolio:
@@ -151,6 +152,39 @@ def test_a_total_that_cannot_be_real_is_not_traded_on(last_snapshot, total, hour
 
     assert p._execute_hyperliquid.called is trades
     assert ("refusing to trade" in reply) is not trades
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", [ch.get_total, ch.get_spot_balance, ch.performance])
+async def test_commands_say_the_account_is_unreadable_rather_than_empty(
+        monkeypatch, fake_update, fake_context, command):
+    """Shown as zeros, it read as $0.00 and a loss of 100%."""
+    monkeypatch.setattr(ch, "portfolio", _portfolio(degraded=True))
+
+    await command(fake_update, fake_context)
+
+    assert fake_update.message.replies == ["⚠️ Hyperliquid could not be read. Try again in a minute."]
+
+
+def test_a_total_that_cannot_be_real_is_not_shown_or_recorded(monkeypatch, last_snapshot):
+    p = _reading(150.0)
+    monkeypatch.setattr(ch, "portfolio", p)
+
+    with pytest.raises(pf.AccountUnreadable, match="far below its last snapshot"):
+        p.read_total()
+    assert "unavailable (Hyperliquid shows" in "\n".join(ch._format_portfolio_section())
+
+
+@patch("portfolio.record_snapshot")
+@patch("portfolio.get_latest_signal_id", return_value=7)
+def test_the_hourly_snapshot_records_only_what_was_read(_sid, record):
+    _reading(900.0).snapshot()
+    assert record.call_args.kwargs["total_value_usd"] == pytest.approx(900.0)
+    assert record.call_args.kwargs["partial"] is False
+
+    with pytest.raises(pf.AccountUnreadable):
+        _portfolio(degraded=True).snapshot()
+    record.assert_called_once()
 
 
 def test_the_total_is_trusted_when_the_last_snapshot_cannot_be_read(monkeypatch):

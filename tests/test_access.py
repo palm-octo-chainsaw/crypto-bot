@@ -33,6 +33,16 @@ def test_without_an_allow_list_anyone_in_the_chat_is_answered():
     assert not _answers(f, _command(-100999, Chat.SUPERGROUP, OWNER))
 
 
+def test_an_edited_command_is_not_run_again():
+    command = _command(GROUP, Chat.SUPERGROUP, OWNER)
+    edited = Update(update_id=2, edited_message=command.message)
+
+    for allowed in (frozenset(), frozenset({OWNER})):
+        f = build_command_filter(str(GROUP), allowed)
+        assert _answers(f, command)
+        assert not _answers(f, edited)
+
+
 def test_allow_list_limits_the_group_to_listed_users():
     f = build_command_filter(str(GROUP), frozenset({OWNER}))
 

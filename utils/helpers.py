@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 from logging import Logger
 from datetime import datetime
 
@@ -10,8 +11,13 @@ def load_json(file_path) -> dict:
 
 
 def write_json(file_path, data) -> None:
-    with open(file_path, 'w') as file:
+    """Replace the file in one step, so that a crash halfway can't leave one that no longer loads."""
+    part = f"{file_path}.part"
+    with open(part, "w") as file:
         json.dump(data, file, indent=4)
+        file.flush()
+        os.fsync(file.fileno())
+    os.replace(part, file_path)
 
 
 def setup_logging(level: str) -> Logger:
