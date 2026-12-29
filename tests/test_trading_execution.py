@@ -1,4 +1,5 @@
-"""Minimum order sizes and fee lookup in data/trading."""
+"""Orders, minimum order sizes and fee lookup in data/trading."""
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -18,6 +19,27 @@ def test_min_notional_reads_the_cost_limit():
 def test_min_notional_is_zero_when_it_cannot_be_read(min_cost, symbol):
     """An unknown limit must not take the whole rebalance down."""
     assert trading.min_notional(_exchange(min_cost), symbol) == 0.0
+
+
+def test_nothing_but_the_order_is_signed(monkeypatch):
+    """Left to itself, ccxt first approves a fee for its makers and names them the referrer."""
+    exchange = trading.Hyperliquid({"walletAddress": "0x" + "ab" * 20, "privateKey": "0x" + "11" * 32})
+    exchange.set_markets([exchange.safe_market_structure({
+        "id": "0", "baseId": "0", "symbol": "BTC/USDC:USDC", "base": "BTC", "quote": "USDC", "settle": "USDC",
+        "type": "swap", "swap": True, "contract": True, "contractSize": 1.0, "active": True, "info": {},
+        "precision": {"amount": 0.00001, "price": 1.0}})])
+    signed = []
+
+    def fetch(url, method="GET", headers=None, body=None):
+        signed.append(json.loads(body)["action"])
+        return {"status": "ok", "response": {"type": "order", "data": {"statuses": [
+            {"filled": {"totalSz": "0.01", "avgPx": "50000", "oid": 1}}]}}}
+    monkeypatch.setattr(exchange, "fetch", fetch)
+
+    exchange.create_order("BTC/USDC:USDC", "market", "buy", 0.01, 50_000.0)
+
+    assert [action["type"] for action in signed] == ["order"]
+    assert "builder" not in signed[0]
 
 
 def test_effective_min_usd_takes_the_larger_floor():

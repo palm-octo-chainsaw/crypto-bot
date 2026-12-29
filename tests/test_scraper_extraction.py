@@ -4,7 +4,7 @@ import os
 from datetime import datetime, timezone
 
 import pytest
-from playwright.async_api import TimeoutError as PwTimeout
+from playwright.async_api import Error as PwError, TimeoutError as PwTimeout
 
 import data.scraper as scraper
 from data.scraper import AmbiguousSignalError, parse_signal
@@ -172,11 +172,16 @@ class FakeContext:
 
 
 class FakeChromium:
-    def __init__(self, pages):
+    def __init__(self, pages, sandbox=True):
         self._pages = list(pages)
+        self._sandbox = sandbox
         self.browsers = []
+        self.sandboxed = []
 
-    async def launch(self, headless=True):
+    async def launch(self, headless=True, chromium_sandbox=False):
+        self.sandboxed.append(chromium_sandbox)
+        if chromium_sandbox and not self._sandbox:
+            raise PwError("Target page, context or browser has been closed\n[FATAL] No usable sandbox!")
         browser = FakeBrowser(self._pages.pop(0))
         self.browsers.append(browser)
         return browser
@@ -456,6 +461,21 @@ async def test_jump_to_latest_waits_for_a_banner_that_renders_late():
 
     assert waits == [("visible", scraper.BANNER_WAIT_MS)]
     assert page.clicked == ["See present"]
+
+
+# --- _launch ----------------------------------------------------------------
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allowed, tried", [(True, [True]), (False, [True, False])])
+async def test_the_browser_runs_in_its_sandbox_where_the_host_allows_it(caplog, allowed, tried):
+    """Without one it still has to run: no browser means no signals."""
+    playwright = FakePlaywright("page")
+    playwright.chromium._sandbox = allowed
+
+    await scraper._launch(playwright)
+
+    assert playwright.chromium.sandboxed == tried
+    assert ("runs without" in caplog.text) is not allowed
 
 
 # --- _open_channel ---------------------------------------------------------

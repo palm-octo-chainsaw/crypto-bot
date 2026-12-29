@@ -7,7 +7,7 @@ import re
 import tempfile
 from datetime import datetime, timezone
 from itertools import groupby
-from playwright.async_api import async_playwright, TimeoutError as PwTimeout
+from playwright.async_api import async_playwright, Error as PwError, TimeoutError as PwTimeout
 
 from constants import TRW_SIGNAL_URL
 
@@ -532,6 +532,20 @@ async def _wait_for_channel_or_login(page) -> None:
         logger.warning("[TRW] Neither messages nor a login form after %ds", CHANNEL_WAIT_MS // 1000)
 
 
+async def _launch(p):
+    """The browser, in Chromium's sandbox where the host allows one.
+
+    It keeps what a page runs away from the bot's keys, which every other process of the
+    same user can read.
+    """
+    try:
+        return await p.chromium.launch(headless=True, chromium_sandbox=True)
+    except PwError as err:
+        logger.warning("[TRW] The browser does not start in its sandbox, so it runs without: %s",
+                       str(err).partition("\n")[0])
+        return await p.chromium.launch(headless=True)
+
+
 async def _open_channel(p):
     """Open the signal channel with the saved session. Returns (browser, context, page).
 
@@ -543,7 +557,7 @@ async def _open_channel(p):
     if not os.path.isfile(state_file):
         raise TRWLoginRequiredError("No TRW session saved")
 
-    browser = await p.chromium.launch(headless=True)
+    browser = await _launch(p)
     try:
         context = await browser.new_context(storage_state=state_file, **BROWSER_CONTEXT)
         page = await context.new_page()

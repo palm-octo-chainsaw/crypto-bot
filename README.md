@@ -108,6 +108,9 @@ ArgoCD rolls it out; CI then waits for the rollout and fails the release if the
 bot does not come up, or restarts within the next 90 seconds. Nothing runs
 `kubectl set image` any more.
 
+The container starts as root to hand its volumes to the user `bot`, and then runs the bot as that user.
+The browser that reads TRW runs in Chromium's sandbox where the host allows one; the log says so if not.
+
 Every start of the bot begins a new file in `logs/`, named after the day, and deletes those not written
 to for 90 days.
 
@@ -234,7 +237,8 @@ saying so.
 
 1. Run `python -m scripts.trw_login` on a machine with Chrome.
 2. Log in, wait for the signal channel to load, and close the window.
-3. Copy the saved file to the bot's `.trw_session/`. No restart is needed.
+3. Copy the saved file to the bot's `.trw_session/` and give it to the bot's user, with
+   `chown bot .trw_session/state.json` in the container. No restart is needed.
 
 The file grants access to the account, so treat it like a password.
 
