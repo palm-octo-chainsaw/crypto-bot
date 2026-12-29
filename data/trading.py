@@ -14,13 +14,23 @@ logger = logging.getLogger(__name__)
 HYPERLIQUID_SLIPPAGE = 0.01
 
 
+class Hyperliquid(ccxt.hyperliquid):
+    """ccxt's Hyperliquid client, which signs nothing but what the bot asks for."""
+
+    def initialize_client(self) -> bool:
+        """Skip what ccxt does before the first order: with the account's key it approves a
+        fee of up to 0.01% of every order for ccxt's makers, and names them its referrer.
+        Its `builderFee` option only turns that into a fee of 0%."""
+        return True
+
+
 def create_hyperliquid(account_address: str, agent_key: str):
     """Hyperliquid spot and perps, signed by an API wallet trading for the main account.
 
     An API (agent) wallet can place and cancel orders but cannot withdraw, so the
     key the bot holds cannot move funds off the account.
     """
-    exchange = ccxt.hyperliquid({
+    exchange = Hyperliquid({
         "walletAddress": account_address,
         "privateKey": agent_key,
         "enableRateLimit": True,

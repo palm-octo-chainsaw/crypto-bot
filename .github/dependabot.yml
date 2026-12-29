@@ -1,5 +1,25 @@
 version: 2
 updates:
+  # Only what closes a known hole: a bot that trades should not change for less. Security
+  # updates ignore the limit, which turns off all the others.
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 0
+    groups:
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
+  # The workflows name the actions they use by commit, which only changes through this.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
   # Bumps the pinned base image; merging re-warms the build cache.
   - package-ecosystem: docker
     directory: /
