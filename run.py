@@ -9,11 +9,12 @@ from utils.command_handlers import (
     post_init, post_stop, check, set_target,
     get_targets, get_total, currency, get_spot_balance,
     rebalance, fetch_signal, status, info,
-    performance, puller, error_handler, heartbeat, hourly_snapshot,
+    performance, puller, error_handler, heartbeat, hourly_snapshot, check_key,
     drop_late_command, puller_enabled, schedule_polling,
     SIGNAL_POLL_INTERVAL_SECONDS,
     HEARTBEAT_INTERVAL_SECONDS, HEARTBEAT_JOB_NAME,
     SNAPSHOT_INTERVAL_SECONDS, SNAPSHOT_JOB_NAME,
+    KEY_CHECK_INTERVAL_SECONDS, KEY_CHECK_JOB_NAME,
 )
 
 
@@ -46,6 +47,9 @@ if __name__ == "__main__":
         schedule_polling(app.job_queue, first=SIGNAL_POLL_INTERVAL_SECONDS)
     app.job_queue.run_repeating(
         hourly_snapshot, interval=SNAPSHOT_INTERVAL_SECONDS, first=60, name=SNAPSHOT_JOB_NAME
+    )
+    app.job_queue.run_repeating(
+        check_key, interval=KEY_CHECK_INTERVAL_SECONDS, first=30, name=KEY_CHECK_JOB_NAME
     )
 
     # Runs on the same event loop the handlers use, so the file only stays fresh

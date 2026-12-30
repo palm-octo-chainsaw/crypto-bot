@@ -54,6 +54,9 @@ PULLER_STOPPED = "stopped"
 SNAPSHOT_INTERVAL_SECONDS = 3600
 SNAPSHOT_JOB_NAME = "snapshot"
 
+KEY_CHECK_INTERVAL_SECONDS = 86400
+KEY_CHECK_JOB_NAME = "key_check"
+
 # Telegram keeps what is sent while the bot is down and hands it over at the next start.
 COMMAND_MAX_AGE = timedelta(minutes=5)
 
@@ -238,6 +241,18 @@ async def hourly_snapshot(context: ContextTypes.DEFAULT_TYPE) -> None:
         await _on_account(portfolio.snapshot)
     except Exception as err:
         logger.warning("No snapshot this hour: %s", err)
+
+
+async def check_key(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Say in the chat that the key the bot trades with is about to expire, or no longer valid."""
+    try:
+        problem = await _on_account(portfolio.balance.key_problem)
+    except Exception as err:
+        logger.warning("Could not check the trading key: %s", err)
+        return
+    if problem:
+        await _notify(context.bot, f"🔑 *{problem}*\n\nWithout a valid key Hyperliquid refuses every order. Create a "
+                                   "new API wallet, set `HYPERLIQUID_PRIVATE_KEY` to its key and restart the bot.")
 
 
 async def drop_late_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
