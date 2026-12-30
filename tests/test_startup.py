@@ -29,7 +29,8 @@ runpy.run_path("run.py", run_name="__main__")
 
 
 @pytest.mark.parametrize("puller, jobs", [
-    ("running", ["heartbeat", "signal_poll", "snapshot"]), ("stopped", ["heartbeat", "snapshot"])])
+    ("running", ["heartbeat", "key_check", "signal_poll", "snapshot"]),
+    ("stopped", ["heartbeat", "key_check", "snapshot"])])
 def test_run_py_gets_as_far_as_polling(puller, jobs):
     """In an interpreter of its own, since other tests leave an event loop behind."""
     env = os.environ | {"BOT_TOKEN": "1:test", "CHAT_ID": "1", "HYPERLIQUID_ACCOUNT_ADDRESS": ""}

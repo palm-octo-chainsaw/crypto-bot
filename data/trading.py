@@ -43,6 +43,11 @@ def create_hyperliquid(account_address: str, agent_key: str):
     return exchange
 
 
+def key_address(agent_key: str) -> str:
+    """The address of the API wallet that a private key belongs to."""
+    return ccxt.hyperliquid().eth_get_address_from_private_key(agent_key)
+
+
 def apply_precision(exchange, symbol: str, amount: float) -> float:
     return float(exchange.amount_to_precision(symbol, amount))
 

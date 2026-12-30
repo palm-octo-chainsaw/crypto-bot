@@ -210,6 +210,10 @@ for the main account, and set `HYPERLIQUID_PRIVATE_KEY` to its key. It can trade
 `HYPERLIQUID_ACCOUNT_ADDRESS` is the main account it trades for — the address you deposited to, not
 the API wallet's own address.
 
+An API wallet expires, and Hyperliquid then refuses every order. The bot checks its own at every start
+and once a day, and warns in the chat from two weeks before. To renew it, create a new one the same way,
+change `HYPERLIQUID_PRIVATE_KEY` and restart the bot.
+
 The account must be in Unified mode (Hyperliquid → Settings), where spot and perps share one USDC
 balance. In any other mode the rebalance trades nothing and says so: an API wallet cannot move USDC
 between the two. Portfolio margin is refused outright.

@@ -13,7 +13,11 @@ The account's spot tokens and long perps are its coins (see holdings).
 It takes several requests to read, and any of them can be answered without an error
 and still leave something out. read_states() notices, since the parts have to fit.
 """
+import logging
 import time
+from datetime import datetime, timedelta, timezone
+
+logger = logging.getLogger(__name__)
 
 UNIFIED = "unifiedAccount"
 PORTFOLIO_MARGIN = "portfolioMargin"
@@ -24,6 +28,8 @@ PORTFOLIO_MARGIN = "portfolioMargin"
 HOLD_TOLERANCE = 0.01
 # Between two tries to read the account, for a node that is behind to catch up.
 READ_AGAIN_SECONDS = 1.0
+# How long before the key the bot trades with expires to start warning about it.
+KEY_WARNING = timedelta(days=14)
 
 
 class UnsupportedAccountMode(Exception):
@@ -148,3 +154,22 @@ def holdings(mode: str, perp_state: dict, spot_state: dict, oil_state: dict) -> 
         long_usd += float(position["positionValue"])
     held["USDC"] = usdc_equity(mode, perp_state, spot_state) - long_usd
     return held
+
+
+def key_problem(ask, address: str) -> str | None:
+    """What is wrong with the API wallet that has this address, or None while it stays valid.
+
+    `ask` is as in read_states().
+    """
+    for wallet in ask("extraAgents"):
+        if wallet["address"].lower() == address.lower():
+            now, expires = datetime.now(timezone.utc), datetime.fromtimestamp(wallet["validUntil"] / 1000, timezone.utc)
+            logger.info("The trading key is valid until %s", f"{expires:%Y-%m-%d %H:%M} UTC")
+            if expires - now > KEY_WARNING:
+                return None
+            return f"The trading key {'expires' if expires > now else 'expired'} on {expires:%Y-%m-%d %H:%M} UTC"
+    # Neither the account's own key nor a wallet without a name is on that list.
+    if ask("userRole", user=address)["role"] == "missing":
+        return "Hyperliquid does not know the trading key: it has expired or was removed"
+    logger.info("Hyperliquid has no expiry date for the trading key")
+    return None

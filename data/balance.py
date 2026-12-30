@@ -1,10 +1,11 @@
 import logging
 import requests
 
-from constants import HYPERLIQUID_ACCOUNT_ADDRESS
+from constants import HYPERLIQUID_ACCOUNT_ADDRESS, HYPERLIQUID_PRIVATE_KEY
 from data import hyperliquid_account
 from data.hyperliquid_account import OIL_PERPS
 from data.prices import hyperliquid_lists
+from data.trading import key_address
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +80,12 @@ class Balance:
         )
         response.raise_for_status()
         return response.json()
+
+    def key_problem(self) -> str | None:
+        """What is wrong with the key the bot trades with, or None while it stays valid."""
+        if not (HYPERLIQUID_ACCOUNT_ADDRESS and HYPERLIQUID_PRIVATE_KEY):
+            return None
+        return hyperliquid_account.key_problem(self._hyperliquid_info, key_address(HYPERLIQUID_PRIVATE_KEY))
 
     def _hyperliquid_state(self) -> tuple[str, dict, dict, dict]:
         """What hyperliquid_account.holdings() takes, raising on any failed read.
