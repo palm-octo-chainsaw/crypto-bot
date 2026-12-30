@@ -8,10 +8,11 @@ and the buys and opens are then scaled down together to the USDC left free.
 import json
 import logging
 from dataclasses import dataclass, replace
+from functools import partial
 
 from constants import MIN_TRADE_USD, SHORT_LEVERAGE
 from data import hyperliquid_account
-from data.hyperliquid_account import OIL_PERPS
+from data.hyperliquid_account import OIL_PERPS, perp_coin, positions, read_states
 from data.prices import all_mids
 from data.trading import HYPERLIQUID_SLIPPAGE, apply_precision, effective_min_usd, place_hyperliquid_order
 
@@ -26,6 +27,8 @@ OIL_SYMBOLS = {coin: f"{name.upper().replace(':', '-')}/{STABLE}:{STABLE}" for n
 OIL_NAMES = {symbol: coin for coin, symbol in OIL_SYMBOLS.items()}
 # Perp longs are held unlevered: the margin is the position, as on spot.
 LONG_LEVERAGE = 1
+# An order filled up to this share is done. Less, and the book ran out inside the slippage limit.
+FILLED_SHARE = 0.99
 
 
 @dataclass(frozen=True)
@@ -73,14 +76,27 @@ def perp_symbol(exchange, coin: str) -> str | None:
     return None
 
 
-def open_perps(exchange) -> list[dict]:
-    """The account's open perps, oil included.
+def _info(exchange, request_type: str, **params):
+    """One question about the account the exchange trades for."""
+    response = exchange.public_post_info({"type": request_type, "user": exchange.walletAddress, **params})
+    # ccxt parses JSON objects but hands a bare JSON string back as its raw text,
+    # quotes included, so the account mode would read '"unifiedAccount"'.
+    return json.loads(response) if isinstance(response, str) else response
 
-    A plain read leaves oil out, and a position in it would then be opened again on
-    every rebalance.
+
+def open_perps(exchange) -> list[dict]:
+    """The account's open perps as {symbol, side, contracts}, oil included.
+
+    Raises IncompleteAnswer when some are missing: they would be opened again.
     """
-    oil = [symbol for symbol in OIL_NAMES if symbol in exchange.markets]
-    return exchange.fetch_positions() + (exchange.fetch_positions(oil) if oil else [])
+    oil = any(symbol in exchange.markets for symbol in OIL_NAMES)
+    perp_state, _, oil_state = read_states(partial(_info, exchange), oil)
+    perps = []
+    for position in positions(perp_state) + [p for p in positions(oil_state) if p["coin"] in OIL_PERPS]:
+        size = float(position["szi"])
+        symbol = perp_symbol(exchange, perp_coin(position["coin"])[0]) or position["coin"]
+        perps.append({"symbol": symbol, "side": "long" if size > 0 else "short", "contracts": abs(size)})
+    return perps
 
 
 def refresh_prices(exchange) -> None:
@@ -106,12 +122,8 @@ def mid_price(exchange, symbol: str) -> float | None:
 
 def account_state(exchange) -> tuple[str, dict, dict]:
     """(account mode, perp state, spot state) of the account the exchange trades for."""
-    def info(request_type):
-        response = exchange.public_post_info({"type": request_type, "user": exchange.walletAddress})
-        # ccxt parses JSON objects but hands a bare JSON string back as its raw text,
-        # quotes included, so the account mode would read '"unifiedAccount"'.
-        return json.loads(response) if isinstance(response, str) else response
-    return info("userAbstraction"), info("clearinghouseState"), info("spotClearinghouseState")
+    return (_info(exchange, "userAbstraction"), _info(exchange, "clearinghouseState"),
+            _info(exchange, "spotClearinghouseState"))
 
 
 def free_margin(exchange) -> float:
@@ -146,6 +158,8 @@ def _place(exchange, leg: Leg, dry_run: bool) -> dict:
     except Exception as err:
         logger.exception("Hyperliquid %s %s failed: %s", leg.side, leg.symbol, err)
         return leg.result(amount, error=str(err))
+    if order["amount"] < amount * FILLED_SHARE:
+        order["wanted"] = amount
     return {**order, "perp": leg.perp, "short": leg.short, "reduce_only": leg.reduce_only}
 
 

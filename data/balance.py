@@ -3,10 +3,13 @@ import requests
 
 from constants import HYPERLIQUID_ACCOUNT_ADDRESS
 from data import hyperliquid_account
-from data.hyperliquid_account import OIL_EXCHANGE, OIL_PERPS
+from data.hyperliquid_account import OIL_PERPS
 from data.prices import hyperliquid_lists
 
 logger = logging.getLogger(__name__)
+
+
+FETCH_FAILED = "Hyperliquid balance fetch failed"
 
 
 class Balance:
@@ -18,6 +21,8 @@ class Balance:
 
     def __init__(self):
         self._degraded: bool = False
+        # Why, for the chat.
+        self.problem = FETCH_FAILED
         self._extra_symbols: frozenset[str] = frozenset()
         self._listed: dict[str, bool] = {}
 
@@ -75,18 +80,15 @@ class Balance:
         response.raise_for_status()
         return response.json()
 
-    def _hyperliquid_state(self) -> tuple[str, dict, dict]:
-        """(account mode, perp state, spot state), raising on any failed read."""
-        return (self._hyperliquid_info("userAbstraction"),
-                self._hyperliquid_info("clearinghouseState"),
-                self._hyperliquid_info("spotClearinghouseState"))
+    def _hyperliquid_state(self) -> tuple[str, dict, dict, dict]:
+        """What hyperliquid_account.holdings() takes, raising on any failed read.
 
-    def _oil_state(self) -> dict:
-        """The perp state on the exchange oil trades on, or nothing while no oil is tracked:
-        an outage there should not stop a book that holds none."""
-        if self._extra_symbols.isdisjoint(OIL_PERPS.values()):
-            return {}
-        return self._hyperliquid_info("clearinghouseState", dex=OIL_EXCHANGE)
+        Oil's exchange is left alone while no oil is tracked: an outage there should not
+        stop a book that holds none.
+        """
+        oil = not self._extra_symbols.isdisjoint(OIL_PERPS.values())
+        return (self._hyperliquid_info("userAbstraction"),
+                *hyperliquid_account.read_states(self._hyperliquid_info, oil))
 
     def holdings(self, symbols) -> dict[str, float]:
         """The account as {symbol: amount}: every tracked symbol, held or not.
@@ -94,7 +96,7 @@ class Balance:
         `symbols` are tracked too, where Hyperliquid lists them. That is checked here,
         after the reset, so that a failed check is still in `degraded` for the caller.
         """
-        self._degraded = False
+        self._degraded, self.problem = False, FETCH_FAILED
         self.track_symbols(symbols)
         tracked = (*self.TRACKED_SYMBOLS, *sorted(self._extra_symbols))
         if not HYPERLIQUID_ACCOUNT_ADDRESS:
@@ -102,10 +104,12 @@ class Balance:
             self._degraded = True
             return dict.fromkeys(tracked, 0.0)
         try:
-            held = hyperliquid_account.holdings(*self._hyperliquid_state(), self._oil_state())
-        except Exception:
+            held = hyperliquid_account.holdings(*self._hyperliquid_state())
+        except Exception as err:
             logger.exception("Error fetching balances from Hyperliquid")
             self._degraded = True
+            if isinstance(err, hyperliquid_account.IncompleteAnswer):
+                self.problem = str(err)
             return dict.fromkeys(tracked, 0.0)
         ignored = sorted(set(held) - set(tracked))
         if ignored:

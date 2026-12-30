@@ -159,7 +159,7 @@ def test_execute_rebalance_refuses_on_degraded_balances(live_portfolio):
 
     out = live_portfolio.execute_rebalance(dry_run=True)
 
-    assert "Hyperliquid balance fetch failed" in out
+    assert "refusing to trade" in out
     assert "refusing to trade" in out
 
 

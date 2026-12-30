@@ -232,7 +232,7 @@ async def test_poll_signal_reports_failed_rebalance(
 
     await ch.poll_signal(fake_context)
 
-    assert "not traded yet" in ch._last_poll_status
+    assert "not fully traded yet" in ch._last_poll_status
     assert "Auto-rebalance failed" in fake_context.bot.sent[-1]
 
 
